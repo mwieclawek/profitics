@@ -1,0 +1,272 @@
+@model RulesViewModel
+@{
+    ViewData["Title"] = "Reguły Kategoryzacji";
+}
+
+<div class="mb-4">
+    <h1 class="h3 fw-bold mb-1">Reguły Kategoryzacji i Mapowania Sprzedaży</h1>
+    <p class="text-muted mb-0">
+        Konfiguracja automatycznej klasyfikacji faktur KSeF (NIP i słowa kluczowe) oraz mapowania pozycji sprzedaży GoPOS do grup Food/Beverage Cost.
+    </p>
+</div>
+
+<!-- Unmapped GoPOS Products (1-Click Assignment) -->
+<div class="gl-card p-3 p-md-4 mb-4 @(Model.UnmappedProducts.Count > 0 ? "border-warning border-2" : string.Empty)">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h2 class="h5 fw-semibold mb-1">
+                <i class="bi bi-question-circle text-warning me-2"></i>Nieprzypisane produkty sprzedażowe GoPOS
+            </h2>
+            <p class="small text-muted mb-0">
+                Jedno kliknięcie tworzy dokładną regułę produktu i automatycznie przelicza historyczne rekordy sprzedaży.
+            </p>
+        </div>
+        <span class="badge @(Model.UnmappedProducts.Count > 0 ? "text-bg-warning" : "text-bg-success") fs-6">
+            @Model.UnmappedProducts.Count nieprzypisanych
+        </span>
+    </div>
+
+    @if (Model.UnmappedProducts.Count == 0)
+    {
+        <div class="text-success small">
+            <i class="bi bi-check-circle me-1"></i>Wszystkie zaimportowane pozycje sprzedaży GoPOS zostały przypisane do grup analitycznych.
+        </div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm gl-table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Produkt (GoPOS)</th>
+                        <th class="text-end">Wystąpienia</th>
+                        <th class="text-end">Sprzedaż netto</th>
+                        <th class="text-end">Przypisz jednym kliknięciem</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in Model.UnmappedProducts)
+                    {
+                        <tr>
+                            <td>
+                                <div class="fw-semibold">@item.ProductName</div>
+                                <div class="small text-muted">Klucz: <code>@item.NormalizedProductName</code></div>
+                            </td>
+                            <td class="text-end gl-num">@item.OccurrenceCount</td>
+                            <td class="text-end gl-num fw-semibold">@PolishUiFormatter.FormatPln(item.TotalNetSales)</td>
+                            <td class="text-end">
+                                <div class="d-flex justify-content-end flex-wrap gap-1">
+                                    <form asp-action="UpsertSalesRule" method="post" class="d-inline">
+                                        <input type="hidden" name="matchType" value="@SalesRuleMatchType.ExactNormalizedName" />
+                                        <input type="hidden" name="pattern" value="@item.NormalizedProductName" />
+                                        <input type="hidden" name="targetSalesCategory" value="@SalesCategory.Kitchen" />
+                                        <input type="hidden" name="priority" value="5" />
+                                        <button type="submit" class="btn btn-success btn-sm">Kuchnia</button>
+                                    </form>
+                                    <form asp-action="UpsertSalesRule" method="post" class="d-inline">
+                                        <input type="hidden" name="matchType" value="@SalesRuleMatchType.ExactNormalizedName" />
+                                        <input type="hidden" name="pattern" value="@item.NormalizedProductName" />
+                                        <input type="hidden" name="targetSalesCategory" value="@SalesCategory.Bar" />
+                                        <input type="hidden" name="priority" value="5" />
+                                        <button type="submit" class="btn btn-primary btn-sm">Bar</button>
+                                    </form>
+                                    <form asp-action="UpsertSalesRule" method="post" class="d-inline">
+                                        <input type="hidden" name="matchType" value="@SalesRuleMatchType.ExactNormalizedName" />
+                                        <input type="hidden" name="pattern" value="@item.NormalizedProductName" />
+                                        <input type="hidden" name="targetSalesCategory" value="@SalesCategory.Packaging" />
+                                        <input type="hidden" name="priority" value="5" />
+                                        <button type="submit" class="btn btn-secondary btn-sm">Opakowania</button>
+                                    </form>
+                                    <form asp-action="UpsertSalesRule" method="post" class="d-inline">
+                                        <input type="hidden" name="matchType" value="@SalesRuleMatchType.ExactNormalizedName" />
+                                        <input type="hidden" name="pattern" value="@item.NormalizedProductName" />
+                                        <input type="hidden" name="targetSalesCategory" value="@SalesCategory.Excluded" />
+                                        <input type="hidden" name="priority" value="5" />
+                                        <button type="submit" class="btn btn-dark btn-sm">Wyklucz (Napiwek)</button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+<div class="row g-4">
+    <!-- KSeF Invoice Categorization Rules -->
+    <div class="col-12 col-xl-6">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-3">Reguły kategoryzacji faktur KSeF</h2>
+
+            <form asp-action="CreateCategorizationRule" method="post" class="row g-2 mb-4 pb-3 border-bottom align-items-end">
+                <div class="col-12 col-sm-4">
+                    <label for="catRuleType" class="form-label small fw-semibold mb-1">Typ reguły</label>
+                    <select id="catRuleType" name="ruleType" class="form-select form-select-sm">
+                        <option value="@RuleType.SupplierNip">NIP dostawcy</option>
+                        <option value="@RuleType.ProductKeyword">Słowo kluczowe produktu</option>
+                    </select>
+                </div>
+                <div class="col-12 col-sm-4">
+                    <label for="catRulePattern" class="form-label small fw-semibold mb-1">Wzorzec (NIP lub fraza)</label>
+                    <input id="catRulePattern" type="text" name="pattern" class="form-control form-control-sm" required placeholder="np. 9990000014 lub łosoś" />
+                </div>
+                <div class="col-8 col-sm-3">
+                    <label for="catRuleTarget" class="form-label small fw-semibold mb-1">Kategoria</label>
+                    <select id="catRuleTarget" name="targetCategoryId" class="form-select form-select-sm">
+                        @foreach (var cat in Model.CostCategories.Where(c => c.Id != CostCategory.UnassignedId))
+                        {
+                            <option value="@cat.Id">@cat.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-4 col-sm-1">
+                    <label for="catRulePriority" class="form-label small fw-semibold mb-1">Prio.</label>
+                    <input id="catRulePriority" type="number" name="priority" value="10" min="0" class="form-control form-control-sm" />
+                </div>
+                <div class="col-12">
+                    <button type="submit" class="btn btn-primary btn-sm">
+                        <i class="bi bi-plus-lg me-1"></i>Dodaj regułę faktury
+                    </button>
+                </div>
+            </form>
+
+            @if (Model.CategorizationRules.Count == 0)
+            {
+                <p class="text-muted small mb-0">Brak zdefiniowanych reguł kategoryzacji faktur.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm gl-table-hover mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Typ</th>
+                                <th>Wzorzec</th>
+                                <th>Kategoria</th>
+                                <th class="text-end">Prio.</th>
+                                <th>Status</th>
+                                <th class="text-end">Akcje</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var rule in Model.CategorizationRules)
+                            {
+                                <tr>
+                                    <td>@PolishUiFormatter.GetRuleTypeLabel(rule.RuleType)</td>
+                                    <td class="fw-semibold"><code>@rule.Pattern</code></td>
+                                    <td>@rule.TargetCategoryName</td>
+                                    <td class="text-end gl-num">@rule.Priority</td>
+                                    <td>
+                                        @if (rule.IsActive)
+                                        {
+                                            <span class="badge text-bg-success">Aktywna</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge text-bg-secondary">Nieaktywna</span>
+                                        }
+                                    </td>
+                                    <td class="text-end">
+                                        <div class="d-flex justify-content-end gap-1">
+                                            <form asp-action="ToggleCategorizationRule" method="post" class="d-inline">
+                                                <input type="hidden" name="id" value="@rule.Id" />
+                                                <input type="hidden" name="isActive" value="@(!rule.IsActive ? "true" : "false")" />
+                                                <button type="submit" class="btn btn-outline-secondary btn-sm py-0 px-2">
+                                                    @(rule.IsActive ? "Wyłącz" : "Włącz")
+                                                </button>
+                                            </form>
+                                            <form asp-action="DeleteCategorizationRule" method="post" class="d-inline">
+                                                <input type="hidden" name="id" value="@rule.Id" />
+                                                <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Usuń</button>
+                                            </form>
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- GoPOS Sales Product Rules -->
+    <div class="col-12 col-xl-6">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-3">Reguły produktów sprzedażowych (GoPOS)</h2>
+
+            <form asp-action="UpsertSalesRule" method="post" class="row g-2 mb-4 pb-3 border-bottom align-items-end">
+                <div class="col-12 col-sm-4">
+                    <label for="salesMatchType" class="form-label small fw-semibold mb-1">Dopasowanie</label>
+                    <select id="salesMatchType" name="matchType" class="form-select form-select-sm">
+                        <option value="@SalesRuleMatchType.KeywordContains">Zawiera słowo kluczowe</option>
+                        <option value="@SalesRuleMatchType.ExactNormalizedName">Dokładna nazwa produktu</option>
+                    </select>
+                </div>
+                <div class="col-12 col-sm-4">
+                    <label for="salesPattern" class="form-label small fw-semibold mb-1">Wzorzec</label>
+                    <input id="salesPattern" type="text" name="pattern" class="form-control form-control-sm" required placeholder="np. DESKA SERÓW" />
+                </div>
+                <div class="col-8 col-sm-3">
+                    <label for="salesTarget" class="form-label small fw-semibold mb-1">Grupa POS</label>
+                    <select id="salesTarget" name="targetSalesCategory" class="form-select form-select-sm">
+                        <option value="@SalesCategory.Kitchen">Kuchnia</option>
+                        <option value="@SalesCategory.Bar">Bar</option>
+                        <option value="@SalesCategory.Packaging">Opakowania</option>
+                        <option value="@SalesCategory.Excluded">Wykluczone (Napiwki)</option>
+                    </select>
+                </div>
+                <div class="col-4 col-sm-1">
+                    <label for="salesPriority" class="form-label small fw-semibold mb-1">Prio.</label>
+                    <input id="salesPriority" type="number" name="priority" value="10" min="0" class="form-control form-control-sm" />
+                </div>
+                <div class="col-12">
+                    <button type="submit" class="btn btn-success btn-sm">
+                        <i class="bi bi-plus-lg me-1"></i>Zapisz regułę GoPOS
+                    </button>
+                </div>
+            </form>
+
+            @if (Model.SalesRules.Count == 0)
+            {
+                <p class="text-muted small mb-0">Brak zdefiniowanych reguł sprzedaży GoPOS.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm gl-table-hover mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Typ dopasowania</th>
+                                <th>Wzorzec</th>
+                                <th>Grupa POS</th>
+                                <th class="text-end">Prio.</th>
+                                <th class="text-end">Akcje</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var rule in Model.SalesRules)
+                            {
+                                var salesBadge = PolishUiFormatter.GetSalesCategoryBadge(rule.TargetSalesCategory);
+                                <tr>
+                                    <td>@PolishUiFormatter.GetSalesMatchTypeLabel(rule.MatchType)</td>
+                                    <td class="fw-semibold"><code>@rule.Pattern</code></td>
+                                    <td><span class="badge @salesBadge.BadgeCss">@salesBadge.Label</span></td>
+                                    <td class="text-end gl-num">@rule.Priority</td>
+                                    <td class="text-end">
+                                        <form asp-action="DeleteSalesRule" method="post" class="d-inline">
+                                            <input type="hidden" name="id" value="@rule.Id" />
+                                            <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Usuń</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+</div>

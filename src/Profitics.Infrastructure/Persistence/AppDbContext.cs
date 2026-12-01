@@ -1,0 +1,26 @@
+using Profitics.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace Profitics.Infrastructure.Persistence;
+
+public sealed class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    {
+    }
+
+    public DbSet<CostCategory> CostCategories => Set<CostCategory>();
+    public DbSet<CategorizationRule> CategorizationRules => Set<CategorizationRule>();
+    public DbSet<Invoice> Invoices => Set<Invoice>();
+    public DbSet<InvoiceLine> InvoiceLines => Set<InvoiceLine>();
+    public DbSet<SalesImportBatch> SalesImportBatches => Set<SalesImportBatch>();
+    public DbSet<SalesRecord> SalesRecords => Set<SalesRecord>();
+    public DbSet<SalesProductRule> SalesProductRules => Set<SalesProductRule>();
+    public DbSet<KsefSyncLog> KsefSyncLogs => Set<KsefSyncLog>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+    }
+}

@@ -1,0 +1,281 @@
+@model InvoicesIndexViewModel
+@{
+    ViewData["Title"] = "Faktury i Płatności";
+    var currentReturnUrl = $"{Context.Request.Path}{Context.Request.QueryString}";
+    var dateFromIso = Model.DateFrom.HasValue ? PolishUiFormatter.FormatIsoDate(Model.DateFrom.Value) : null;
+    var dateToIso = Model.DateTo.HasValue ? PolishUiFormatter.FormatIsoDate(Model.DateTo.Value) : null;
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Faktury i Płatności</h1>
+        <p class="text-muted mb-0">
+            Zarządzanie fakturami zakupowymi KSeF, kategoryzacją kosztów i dyscypliną płatniczą.
+        </p>
+    </div>
+    <a asp-controller="Uploads" asp-action="Index" class="btn btn-primary">
+        <i class="bi bi-cloud-upload me-1"></i>Importuj faktury XML
+    </a>
+</div>
+
+<!-- Filter Bar -->
+<div class="gl-card p-3 mb-4">
+    <form asp-action="Index" method="get" class="row g-2 align-items-end">
+        <div class="col-12 col-md-3">
+            <label for="filterSearch" class="form-label small fw-semibold mb-1">Szukaj (numer, dostawca, NIP)</label>
+            <input id="filterSearch" type="text" name="searchTerm" value="@Model.SearchTerm" class="form-control form-control-sm" placeholder="np. GastroHurt lub 9990000014" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="filterStatus" class="form-label small fw-semibold mb-1">Status płatności</label>
+            <select id="filterStatus" name="status" class="form-select form-select-sm">
+                <option value="">Wszystkie</option>
+                <option value="@PaymentStatus.Unpaid" selected="@(Model.Status == PaymentStatus.Unpaid)">Nieopłacona</option>
+                <option value="@PaymentStatus.PartiallyPaid" selected="@(Model.Status == PaymentStatus.PartiallyPaid)">Częściowo opłacona</option>
+                <option value="@PaymentStatus.Paid" selected="@(Model.Status == PaymentStatus.Paid)">Opłacona</option>
+                <option value="@PaymentStatus.Overdue" selected="@(Model.Status == PaymentStatus.Overdue)">Przeterminowana</option>
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="filterCategory" class="form-label small fw-semibold mb-1">Kategoria kosztów</label>
+            <select id="filterCategory" name="categoryId" class="form-select form-select-sm">
+                <option value="">Wszystkie</option>
+                @foreach (var cat in Model.Categories)
+                {
+                    <option value="@cat.Id" selected="@(Model.CategoryId == cat.Id)">@cat.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="filterFrom" class="form-label small fw-semibold mb-1">Wystawiono od</label>
+            <input id="filterFrom" type="date" name="dateFrom" value="@dateFromIso" class="form-control form-control-sm" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="filterTo" class="form-label small fw-semibold mb-1">Wystawiono do</label>
+            <input id="filterTo" type="date" name="dateTo" value="@dateToIso" class="form-control form-control-sm" />
+        </div>
+        <div class="col-12 col-md-1 d-flex gap-1">
+            <button type="submit" class="btn btn-dark btn-sm w-100">Filtruj</button>
+            <a asp-action="Index" class="btn btn-outline-secondary btn-sm" title="Wyczyść filtry">
+                <i class="bi bi-x-lg"></i>
+            </a>
+        </div>
+    </form>
+</div>
+
+<!-- Invoices Table -->
+<div class="gl-card overflow-hidden">
+    <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
+        <span class="small text-muted">
+            Znaleziono <strong>@Model.Invoices.TotalCount</strong> faktur (strona @Model.Invoices.Page z @Math.Max(1, Model.Invoices.TotalPages))
+        </span>
+    </div>
+
+    @if (Model.Invoices.Items.Count == 0)
+    {
+        <div class="text-center text-muted py-5">
+            <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+            Brak faktur spełniających wybrane kryteria filtrowania.
+        </div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-hover gl-table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Numer faktury</th>
+                        <th>Dostawca</th>
+                        <th>Wystawiono</th>
+                        <th>Termin płatności</th>
+                        <th class="text-end">Netto / Brutto</th>
+                        <th class="text-end">Do zapłaty</th>
+                        <th>Status</th>
+                        <th style="min-width: 195px;">Kategoria</th>
+                        <th class="text-end" style="min-width: 245px;">Akcje</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var inv in Model.Invoices.Items)
+                    {
+                        var statusBadge = PolishUiFormatter.GetPaymentStatusBadge(inv.PaymentStatus);
+                        <tr>
+                            <td>
+                                <a asp-action="Details" asp-route-id="@inv.Id" class="fw-semibold text-decoration-none">
+                                    @inv.InvoiceNumber
+                                </a>
+                                <div class="small text-muted">
+                                    @PolishUiFormatter.GetIngestionSourceLabel(inv.IngestionSource) &middot; @inv.LineCount poz.
+                                </div>
+                            </td>
+                            <td>
+                                <div class="fw-medium">@inv.SupplierName</div>
+                                <div class="small text-muted gl-num">NIP: @inv.SupplierNip</div>
+                            </td>
+                            <td class="gl-num">@PolishUiFormatter.FormatDate(inv.IssueDate)</td>
+                            <td>
+                                <span class="gl-num">@PolishUiFormatter.FormatDate(inv.DueDate)</span>
+                                @if (inv.IsDueDateEstimated)
+                                {
+                                    <span class="badge text-bg-light border text-muted ms-1" title="Szacowany termin +14 dni">szac.</span>
+                                }
+                            </td>
+                            <td class="text-end gl-num">
+                                <div>@PolishUiFormatter.FormatPln(inv.TotalGross)</div>
+                                <div class="small text-muted">netto @PolishUiFormatter.FormatPln(inv.TotalNet)</div>
+                            </td>
+                            <td class="text-end gl-num">
+                                <span class="fw-semibold @(inv.RemainingAmount > 0m ? "text-danger" : "text-success")">
+                                    @PolishUiFormatter.FormatPln(inv.RemainingAmount)
+                                </span>
+                                @if (inv.PaidAmount > 0m && inv.RemainingAmount > 0m)
+                                {
+                                    <div class="small text-muted">wpłacono @PolishUiFormatter.FormatPln(inv.PaidAmount)</div>
+                                }
+                            </td>
+                            <td>
+                                <span class="badge @statusBadge.BadgeCss">@statusBadge.Label</span>
+                            </td>
+                            <td>
+                                <form asp-action="AssignCategory" method="post">
+                                    <input type="hidden" name="id" value="@inv.Id" />
+                                    <input type="hidden" name="returnUrl" value="@currentReturnUrl" />
+                                    <select name="categoryId" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Kategoria dla @inv.InvoiceNumber">
+                                        @foreach (var cat in Model.Categories)
+                                        {
+                                            <option value="@cat.Id" selected="@(inv.CategoryId == cat.Id)">@cat.Name</option>
+                                        }
+                                    </select>
+                                    <div class="small text-muted mt-1" style="font-size: 0.72rem;">
+                                        @PolishUiFormatter.GetCategorizationSourceLabel(inv.CategorizationSource)
+                                    </div>
+                                </form>
+                            </td>
+                            <td class="text-end">
+                                <div class="d-flex justify-content-end flex-wrap gap-1">
+                                    @if (inv.PaymentStatus != PaymentStatus.Paid)
+                                    {
+                                        <form asp-action="MarkAsPaid" method="post" class="d-inline">
+                                            <input type="hidden" name="id" value="@inv.Id" />
+                                            <input type="hidden" name="returnUrl" value="@currentReturnUrl" />
+                                            <button type="submit" class="btn btn-success btn-sm">
+                                                <i class="bi bi-check2 me-1"></i>Oznacz jako opłaconą
+                                            </button>
+                                        </form>
+                                        <button type="button"
+                                                class="btn btn-outline-primary btn-sm"
+                                                data-bs-toggle="modal"
+                                                data-bs-target="#partialPaymentModal"
+                                                data-invoice-id="@inv.Id"
+                                                data-invoice-number="@inv.InvoiceNumber"
+                                                data-remaining="@inv.RemainingAmount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)">
+                                            Wpłata
+                                        </button>
+                                    }
+                                    <a asp-action="Details" asp-route-id="@inv.Id" class="btn btn-outline-secondary btn-sm">
+                                        Szczegóły
+                                    </a>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if (Model.Invoices.TotalPages > 1)
+        {
+            <nav class="p-3 border-top d-flex justify-content-center" aria-label="Nawigacja stron faktur">
+                <ul class="pagination pagination-sm mb-0">
+                    <li class="page-item @(Model.Invoices.Page <= 1 ? "disabled" : string.Empty)">
+                        <a class="page-link"
+                           asp-action="Index"
+                           asp-route-status="@Model.Status"
+                           asp-route-categoryId="@Model.CategoryId"
+                           asp-route-searchTerm="@Model.SearchTerm"
+                           asp-route-dateFrom="@dateFromIso"
+                           asp-route-dateTo="@dateToIso"
+                           asp-route-page="@(Model.Invoices.Page - 1)"
+                           asp-route-pageSize="@Model.Invoices.PageSize">Poprzednia</a>
+                    </li>
+                    @for (var p = 1; p <= Model.Invoices.TotalPages; p++)
+                    {
+                        <li class="page-item @(p == Model.Invoices.Page ? "active" : string.Empty)">
+                            <a class="page-link"
+                               asp-action="Index"
+                               asp-route-status="@Model.Status"
+                               asp-route-categoryId="@Model.CategoryId"
+                               asp-route-searchTerm="@Model.SearchTerm"
+                               asp-route-dateFrom="@dateFromIso"
+                               asp-route-dateTo="@dateToIso"
+                               asp-route-page="@p"
+                               asp-route-pageSize="@Model.Invoices.PageSize">@p</a>
+                        </li>
+                    }
+                    <li class="page-item @(Model.Invoices.Page >= Model.Invoices.TotalPages ? "disabled" : string.Empty)">
+                        <a class="page-link"
+                           asp-action="Index"
+                           asp-route-status="@Model.Status"
+                           asp-route-categoryId="@Model.CategoryId"
+                           asp-route-searchTerm="@Model.SearchTerm"
+                           asp-route-dateFrom="@dateFromIso"
+                           asp-route-dateTo="@dateToIso"
+                           asp-route-page="@(Model.Invoices.Page + 1)"
+                           asp-route-pageSize="@Model.Invoices.PageSize">Następna</a>
+                    </li>
+                </ul>
+            </nav>
+        }
+    }
+</div>
+
+<!-- Partial Payment Modal -->
+<div class="modal fade" id="partialPaymentModal" tabindex="-1" aria-labelledby="partialPaymentModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form asp-action="RecordPartialPayment" method="post">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="partialPaymentModalLabel">Rejestracja wpłaty częściowej</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Zamknij"></button>
+                </div>
+                <div class="modal-body">
+                    <input type="hidden" id="modalInvoiceId" name="id" value="" />
+                    <input type="hidden" name="returnUrl" value="@currentReturnUrl" />
+                    <p class="mb-3">
+                        Faktura: <strong id="modalInvoiceNumber"></strong><br />
+                        Pozostało do zapłaty: <strong id="modalRemainingLabel" class="text-danger"></strong>
+                    </p>
+                    <div class="mb-2">
+                        <label for="modalAmountInput" class="form-label fw-semibold">Kwota wpłaty (PLN)</label>
+                        <input id="modalAmountInput" type="text" name="amount" class="form-control" required placeholder="np. 500,00" />
+                        <div class="form-text">Możesz użyć przecinka lub kropki jako separatora dziesiętnego.</div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Anuluj</button>
+                    <button type="submit" class="btn btn-primary">Zapisz wpłatę</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        (function () {
+            const modalEl = document.getElementById('partialPaymentModal');
+            if (!modalEl) return;
+            modalEl.addEventListener('show.bs.modal', function (event) {
+                const trigger = event.relatedTarget;
+                if (!trigger) return;
+                const invoiceId = trigger.getAttribute('data-invoice-id') || '';
+                const invoiceNumber = trigger.getAttribute('data-invoice-number') || '';
+                const remaining = trigger.getAttribute('data-remaining') || '0.00';
+
+                document.getElementById('modalInvoiceId').value = invoiceId;
+                document.getElementById('modalInvoiceNumber').textContent = invoiceNumber;
+                document.getElementById('modalRemainingLabel').textContent = remaining.replace('.', ',') + ' zł';
+                document.getElementById('modalAmountInput').value = remaining.replace('.', ',');
+            });
+        })();
+    </script>
+}

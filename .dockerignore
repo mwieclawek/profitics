@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+**/out/
+.git/
+.vs/
+.idea/
+.env
+TestResults/
+coverage/
+__blobstorage__/
+__queuestorage__/
+__tablestorage__/
+__azurite_db_*.json
+*.user
+*.suo

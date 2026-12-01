@@ -1,0 +1,218 @@
+@model InvoiceDetailsViewModel
+@{
+    var inv = Model.Invoice;
+    ViewData["Title"] = $"Faktura {inv.InvoiceNumber}";
+    var statusBadge = PolishUiFormatter.GetPaymentStatusBadge(inv.PaymentStatus);
+    var returnUrl = Url.Action("Details", "Invoices", new { id = inv.Id });
+}
+
+<nav aria-label="Okruchy nawigacyjne" class="mb-3">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a asp-controller="Dashboard" asp-action="Index">Panel Kontrolny</a></li>
+        <li class="breadcrumb-item"><a asp-controller="Invoices" asp-action="Index">Faktury i Płatności</a></li>
+        <li class="breadcrumb-item active" aria-current="page">@inv.InvoiceNumber</li>
+    </ol>
+</nav>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <div class="d-flex align-items-center gap-2 mb-1">
+            <h1 class="h3 fw-bold mb-0">@inv.InvoiceNumber</h1>
+            <span class="badge @statusBadge.BadgeCss">@statusBadge.Label</span>
+        </div>
+        <p class="text-muted mb-0">
+            Dostawca: <strong>@inv.SupplierName</strong> (NIP: <span class="gl-num">@inv.SupplierNip</span>)
+        </p>
+    </div>
+
+    <div class="d-flex gap-2">
+        @if (inv.PaymentStatus != PaymentStatus.Paid)
+        {
+            <form asp-action="MarkAsPaid" method="post" class="d-inline">
+                <input type="hidden" name="id" value="@inv.Id" />
+                <input type="hidden" name="returnUrl" value="@returnUrl" />
+                <button type="submit" class="btn btn-success">
+                    <i class="bi bi-check2-circle me-1"></i>Oznacz jako opłaconą
+                </button>
+            </form>
+        }
+        <a asp-action="Index" class="btn btn-outline-secondary">Wróć do listy</a>
+    </div>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Metadata Card -->
+    <div class="col-12 col-lg-5">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-3">Metadane dokumentu KSeF</h2>
+            <dl class="row mb-0 small">
+                <dt class="col-5 text-muted">Numer KSeF</dt>
+                <dd class="col-7 gl-num">@(inv.KsefNumber ?? "Brak (import offline)")</dd>
+
+                <dt class="col-5 text-muted">Data wystawienia (P_1)</dt>
+                <dd class="col-7 gl-num">@PolishUiFormatter.FormatDate(inv.IssueDate)</dd>
+
+                <dt class="col-5 text-muted">Data sprzedaży (P_6)</dt>
+                <dd class="col-7 gl-num">@(inv.SaleDate.HasValue ? PolishUiFormatter.FormatDate(inv.SaleDate.Value) : "—")</dd>
+
+                <dt class="col-5 text-muted">Termin płatności</dt>
+                <dd class="col-7 gl-num">
+                    @PolishUiFormatter.FormatDate(inv.DueDate)
+                    @if (inv.IsDueDateEstimated)
+                    {
+                        <span class="badge text-bg-light border text-muted ms-1">szacowany +14 dni</span>
+                    }
+                </dd>
+
+                <dt class="col-5 text-muted">NIP nabywcy</dt>
+                <dd class="col-7 gl-num">@(inv.BuyerNip ?? "—")</dd>
+
+                <dt class="col-5 text-muted">Waluta</dt>
+                <dd class="col-7">@inv.Currency</dd>
+
+                <dt class="col-5 text-muted">Źródło importu</dt>
+                <dd class="col-7">@PolishUiFormatter.GetIngestionSourceLabel(inv.IngestionSource)</dd>
+
+                <dt class="col-5 text-muted">Data importu</dt>
+                <dd class="col-7 gl-num">@PolishUiFormatter.FormatWarsawDateTime(inv.ImportedAtUtc)</dd>
+
+                <dt class="col-5 text-muted">Archiwum XML (Blob)</dt>
+                <dd class="col-7 text-break"><code>@inv.RawXmlBlobPath</code></dd>
+
+                <dt class="col-5 text-muted">SHA-256 XML</dt>
+                <dd class="col-7 text-break"><code>@inv.XmlSha256Hash</code></dd>
+            </dl>
+        </div>
+    </div>
+
+    <!-- Payment Card -->
+    <div class="col-12 col-lg-3">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-3">Rozliczenie płatności</h2>
+            <dl class="row mb-3 small">
+                <dt class="col-6 text-muted">Razem netto</dt>
+                <dd class="col-6 text-end gl-num">@PolishUiFormatter.FormatPln(inv.TotalNet)</dd>
+
+                <dt class="col-6 text-muted">Podatek VAT</dt>
+                <dd class="col-6 text-end gl-num">@PolishUiFormatter.FormatPln(inv.TotalVat)</dd>
+
+                <dt class="col-6 text-muted">Razem brutto</dt>
+                <dd class="col-6 text-end gl-num fw-bold">@PolishUiFormatter.FormatPln(inv.TotalGross)</dd>
+
+                <dt class="col-6 text-muted">Zapłacono</dt>
+                <dd class="col-6 text-end gl-num text-success">@PolishUiFormatter.FormatPln(inv.PaidAmount)</dd>
+
+                <dt class="col-6 text-muted">Pozostało</dt>
+                <dd class="col-6 text-end gl-num fw-bold @(inv.RemainingAmount > 0m ? "text-danger" : "text-success")">
+                    @PolishUiFormatter.FormatPln(inv.RemainingAmount)
+                </dd>
+
+                @if (inv.PaidAtUtc.HasValue)
+                {
+                    <dt class="col-6 text-muted">Opłacono dnia</dt>
+                    <dd class="col-6 text-end gl-num">@PolishUiFormatter.FormatWarsawDateTime(inv.PaidAtUtc.Value)</dd>
+                }
+            </dl>
+
+            @if (inv.PaymentStatus != PaymentStatus.Paid)
+            {
+                <form asp-action="RecordPartialPayment" method="post" class="border-top pt-3">
+                    <input type="hidden" name="id" value="@inv.Id" />
+                    <input type="hidden" name="returnUrl" value="@returnUrl" />
+                    <label for="detailPartialAmount" class="form-label small fw-semibold">Zarejestruj wpłatę częściową (PLN)</label>
+                    <div class="input-group input-group-sm">
+                        <input id="detailPartialAmount" type="text" name="amount" class="form-control"
+                               value="@inv.RemainingAmount.ToString("0.00", PolishUiFormatter.PolishCulture)" required />
+                        <button type="submit" class="btn btn-primary">Zapisz</button>
+                    </div>
+                </form>
+            }
+        </div>
+    </div>
+
+    <!-- Categorization Card -->
+    <div class="col-12 col-lg-4">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-3">Kategoryzacja kosztów</h2>
+            <p class="small mb-3">
+                Aktualna kategoria: <span class="badge text-bg-dark fs-6 ms-1">@inv.CategoryName</span><br />
+                <span class="text-muted">Źródło: @PolishUiFormatter.GetCategorizationSourceLabel(inv.CategorizationSource)</span>
+            </p>
+
+            <form asp-action="AssignCategory" method="post" class="border-top pt-3">
+                <input type="hidden" name="id" value="@inv.Id" />
+                <input type="hidden" name="returnUrl" value="@returnUrl" />
+
+                <div class="mb-3">
+                    <label for="detailCategorySelect" class="form-label small fw-semibold">Zmień kategorię kosztów</label>
+                    <select id="detailCategorySelect" name="categoryId" class="form-select form-select-sm">
+                        @foreach (var cat in Model.Categories)
+                        {
+                            <option value="@cat.Id" selected="@(inv.CategoryId == cat.Id)">@cat.Name</option>
+                        }
+                    </select>
+                </div>
+
+                <div class="form-check mb-3">
+                    <input id="createSupplierRuleCheck" class="form-check-input" type="checkbox" name="createSupplierRule" value="true" />
+                    <label class="form-check-label small" for="createSupplierRuleCheck">
+                        Zapisz regułę dla tego dostawcy (NIP @inv.SupplierNip)
+                    </label>
+                </div>
+
+                <button type="submit" class="btn btn-dark btn-sm w-100">
+                    Zapisz kategorię
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Line Items Table (FaWiersz) -->
+<div class="gl-card overflow-hidden">
+    <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
+        <h2 class="h5 fw-semibold mb-0">Pozycje faktury (FaWiersz)</h2>
+        <span class="badge text-bg-secondary">@inv.Lines.Count pozycji</span>
+    </div>
+
+    @if (inv.Lines.Count == 0)
+    {
+        <div class="text-center text-muted py-4">Brak szczegółowych pozycji wierszowych na fakturze.</div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-hover gl-table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Lp.</th>
+                        <th>Nazwa towaru / usługi (P_7)</th>
+                        <th>Jm. (P_8A)</th>
+                        <th class="text-end">Ilość (P_8B)</th>
+                        <th class="text-end">Cena jedn. netto (P_9A)</th>
+                        <th class="text-end">Wartość netto (P_11)</th>
+                        <th class="text-end">VAT (P_12)</th>
+                        <th class="text-end">Kwota VAT</th>
+                        <th class="text-end">Wartość brutto</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var line in inv.Lines)
+                    {
+                        <tr>
+                            <td class="gl-num">@line.LineNumber</td>
+                            <td class="fw-medium">@line.ProductName</td>
+                            <td>@line.UnitOfMeasure</td>
+                            <td class="text-end gl-num">@PolishUiFormatter.FormatDecimal(line.Quantity, 3)</td>
+                            <td class="text-end gl-num">@PolishUiFormatter.FormatDecimal(line.UnitNetPrice, 4) zł</td>
+                            <td class="text-end gl-num">@PolishUiFormatter.FormatPln(line.NetAmount)</td>
+                            <td class="text-end">@(int.TryParse(line.VatRateCode, out _) ? $"{line.VatRateCode}%" : line.VatRateCode)</td>
+                            <td class="text-end gl-num">@PolishUiFormatter.FormatPln(line.VatAmount)</td>
+                            <td class="text-end gl-num fw-semibold">@PolishUiFormatter.FormatPln(line.GrossAmount)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>

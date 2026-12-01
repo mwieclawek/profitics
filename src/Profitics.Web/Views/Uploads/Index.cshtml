@@ -1,0 +1,308 @@
+@model UploadsViewModel
+@{
+    ViewData["Title"] = "Import XML (KSeF) i CSV (GoPOS)";
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Import XML (KSeF) i CSV (GoPOS)</h1>
+        <p class="text-muted mb-0">
+            Ręczne wgrywanie e-faktur FA(2)/FA(3), raportów sprzedaży GoPOS oraz synchronizacja z bramką KSeF 2.0.
+        </p>
+    </div>
+
+    <form asp-action="SyncKsef" method="post">
+        <button type="submit" class="btn btn-dark">
+            <i class="bi bi-arrow-repeat me-1"></i>Synchronizuj z KSeF 2.0
+        </button>
+    </form>
+</div>
+
+@if (Model.LastKsefSyncResult is not null)
+{
+    var sync = Model.LastKsefSyncResult;
+    var syncBadge = PolishUiFormatter.GetSyncStatusBadge(sync.Status);
+    <div class="gl-card p-3 mb-4 border-start border-4 border-primary">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <h2 class="h6 fw-bold mb-1">Wynik ostatniej synchronizacji KSeF 2.0</h2>
+                <div class="small text-muted">
+                    Pobrano: <strong>@sync.FetchedCount</strong> &middot;
+                    Zaimportowano: <strong class="text-success">@sync.ImportedCount</strong> &middot;
+                    Pominięte duplikaty: <strong>@sync.SkippedDuplicateCount</strong> &middot;
+                    Błędy: <strong class="text-danger">@sync.FailedCount</strong>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(sync.ErrorMessage))
+                {
+                    <div class="small text-danger mt-1">@sync.ErrorMessage</div>
+                }
+            </div>
+            <span class="badge @syncBadge.BadgeCss">@syncBadge.Label</span>
+        </div>
+    </div>
+}
+
+<div class="row g-4 mb-4">
+    <!-- KSeF XML Upload Card -->
+    <div class="col-12 col-lg-6">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-2">
+                <i class="bi bi-filetype-xml text-primary me-2"></i>Import faktur KSeF XML (FA(2) / FA(3))
+            </h2>
+            <p class="small text-muted mb-3">
+                Możesz wybrać jeden lub wiele plików <code>.xml</code> (maks. 5 MB na plik). Duplikaty wykrywane są automatycznie po skrócie SHA-256 i numerze KSeF.
+            </p>
+
+            <form asp-action="UploadXml" method="post" enctype="multipart/form-data">
+                <div class="mb-3">
+                    <label for="xmlFilesInput" class="form-label small fw-semibold">Pliki faktur XML</label>
+                    <input id="xmlFilesInput" type="file" name="files" class="form-control" multiple accept=".xml,text/xml,application/xml" required />
+                </div>
+
+                <div class="mb-3">
+                    <label for="explicitKsefInput" class="form-label small fw-semibold">Numer KSeF (opcjonalnie dla pojedynczego pliku)</label>
+                    <input id="explicitKsefInput" type="text" name="explicitKsefNumber" class="form-control form-control-sm"
+                           placeholder="np. 9990000014-20261115-ABC123-01" />
+                </div>
+
+                <button type="submit" class="btn btn-primary w-100">
+                    <i class="bi bi-cloud-arrow-up me-1"></i>Importuj faktury XML
+                </button>
+            </form>
+
+            @if (Model.LastXmlBatchResult is not null)
+            {
+                var batch = Model.LastXmlBatchResult;
+                <div class="mt-4 pt-3 border-top">
+                    <h3 class="h6 fw-semibold mb-2">
+                        Podsumowanie importu XML (@batch.ImportedCount / @batch.TotalFiles zaimportowanych,
+                        duplikaty: @batch.SkippedDuplicateCount, błędy: @batch.FailedCount)
+                    </h3>
+
+                    @if (batch.ImportedInvoices.Count > 0)
+                    {
+                        <ul class="list-group list-group-flush small mb-2">
+                            @foreach (var item in batch.ImportedInvoices)
+                            {
+                                <li class="list-group-item px-0 d-flex justify-content-between align-items-center">
+                                    <span>
+                                        <a asp-controller="Invoices" asp-action="Details" asp-route-id="@item.InvoiceId" class="fw-semibold text-decoration-none">
+                                            @item.InvoiceNumber
+                                        </a>
+                                        <span class="badge text-bg-light border text-dark ms-1">@item.CategoryName</span>
+                                    </span>
+                                    <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(item.TotalGross)</span>
+                                </li>
+                            }
+                        </ul>
+                    }
+
+                    @if (batch.Failures.Count > 0)
+                    {
+                        <ul class="list-group list-group-flush small">
+                            @foreach (var fail in batch.Failures)
+                            {
+                                <li class="list-group-item px-0 text-@(fail.IsDuplicate ? "warning" : "danger")">
+                                    <strong>@fail.FileName</strong>: @fail.ErrorMessage
+                                </li>
+                            }
+                        </ul>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- GoPOS CSV Upload Card -->
+    <div class="col-12 col-lg-6">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-2">
+                <i class="bi bi-filetype-csv text-success me-2"></i>Import raportu sprzedaży GoPOS (CSV)
+            </h2>
+            <p class="small text-muted mb-3">
+                Obsługuje standardowy 10-kolumnowy eksport produktowy GoPOS (UTF-8 oraz Windows-1250, separator <code>,</code> lub <code>;</code>, ułamkowe ilości jak <code>0,5</code> i polskie daty bez zera wiodącego).
+            </p>
+
+            <form asp-action="UploadCsv" method="post" enctype="multipart/form-data">
+                <div class="mb-3">
+                    <label for="csvFileInput" class="form-label small fw-semibold">Plik raportu CSV GoPOS</label>
+                    <input id="csvFileInput" type="file" name="file" class="form-control" accept=".csv,text/csv" required />
+                </div>
+
+                <div class="mb-3">
+                    <button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#csvMappingCollapse" aria-expanded="false">
+                        <i class="bi bi-gear me-1"></i>Zaawansowane mapowanie nazw kolumn (opcjonalne)
+                    </button>
+
+                    <div class="collapse mt-2" id="csvMappingCollapse">
+                        <div class="card card-body bg-light border small">
+                            <p class="text-muted mb-2">Wypełnij tylko wtedy, gdy eksport z kasy POS używa niestandardowych nagłówków:</p>
+                            <div class="row g-2">
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Data sprzedaży</label>
+                                    <input type="text" name="saleDateColumn" class="form-control form-control-sm" placeholder="Data utworzenia" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Numer rachunku</label>
+                                    <input type="text" name="receiptNumberColumn" class="form-control form-control-sm" placeholder="Numer rachunku" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Nazwa produktu</label>
+                                    <input type="text" name="productNameColumn" class="form-control form-control-sm" placeholder="Produkt" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Ilość</label>
+                                    <input type="text" name="quantityColumn" class="form-control form-control-sm" placeholder="Ilość sprzedanych" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Sprzedaż netto</label>
+                                    <input type="text" name="netSalesColumn" class="form-control form-control-sm" placeholder="Wartość sprzedaży netto" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Sprzedaż brutto</label>
+                                    <input type="text" name="grossSalesColumn" class="form-control form-control-sm" placeholder="Wartość sprzedaży" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Wartość zniżek</label>
+                                    <input type="text" name="discountAmountColumn" class="form-control form-control-sm" placeholder="Wartość zniżek" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Wartość bez zniżek</label>
+                                    <input type="text" name="grossWithoutDiscountColumn" class="form-control form-control-sm" placeholder="Wartość bez zniżek" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Zysk POS</label>
+                                    <input type="text" name="posProfitColumn" class="form-control form-control-sm" placeholder="Zysk" />
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label mb-1">Koszt recepturowy</label>
+                                    <input type="text" name="theoreticalCostColumn" class="form-control form-control-sm" placeholder="Koszt" />
+                                </div>
+                                <div class="col-12">
+                                    <label class="form-label mb-1">Kategoria POS (opcjonalna kolumna)</label>
+                                    <input type="text" name="salesCategoryColumn" class="form-control form-control-sm" placeholder="Kategoria" />
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn btn-success w-100">
+                    <i class="bi bi-file-earmark-spreadsheet me-1"></i>Importuj raport CSV
+                </button>
+            </form>
+
+            @if (Model.LastCsvImportResult is not null)
+            {
+                var csvRes = Model.LastCsvImportResult;
+                <div class="mt-4 pt-3 border-top small">
+                    <h3 class="h6 fw-semibold mb-2">Wynik importu GoPOS: @csvRes.FileName</h3>
+                    <ul class="list-unstyled mb-2">
+                        <li>Zakres dat: <strong>@PolishUiFormatter.FormatDate(csvRes.DateFrom)</strong> – <strong>@PolishUiFormatter.FormatDate(csvRes.DateTo)</strong></li>
+                        <li>Przetworzono wierszy: <strong>@csvRes.TotalRowsParsed</strong> (dodano: @csvRes.InsertedCount, zaktualizowano: @csvRes.UpdatedCount)</li>
+                        <li>
+                            Nieprzypisane produkty:
+                            <strong class="@(csvRes.UnmappedProductCount > 0 ? "text-warning" : "text-success")">@csvRes.UnmappedProductCount</strong>
+                        </li>
+                    </ul>
+                    @if (csvRes.UnmappedProductCount > 0)
+                    {
+                        <a asp-controller="Rules" asp-action="Index" class="btn btn-warning btn-sm">
+                            Przypisz nieznane produkty w Regułach &rarr;
+                        </a>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<!-- Logs & Batches Tables -->
+<div class="row g-4">
+    <div class="col-12 col-xl-6">
+        <div class="gl-card overflow-hidden h-100">
+            <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
+                <h2 class="h6 fw-semibold mb-0">Historia synchronizacji KSeF 2.0</h2>
+                <span class="small text-muted">Ostatnie 20</span>
+            </div>
+            @if (Model.SyncLogs.Count == 0)
+            {
+                <div class="text-center text-muted py-4 small">Brak zarejestrowanych synchronizacji KSeF.</div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm gl-table-hover mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Rozpoczęto</th>
+                                <th>Status</th>
+                                <th class="text-end">Pobrano</th>
+                                <th class="text-end">Nowe</th>
+                                <th class="text-end">Duplikaty</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var log in Model.SyncLogs)
+                            {
+                                var badge = PolishUiFormatter.GetSyncStatusBadge(log.Status);
+                                <tr>
+                                    <td class="gl-num">
+                                        @PolishUiFormatter.FormatWarsawDateTime(log.StartedAtUtc)
+                                        @if (!string.IsNullOrWhiteSpace(log.ErrorMessage))
+                                        {
+                                            <div class="text-danger">@log.ErrorMessage</div>
+                                        }
+                                    </td>
+                                    <td><span class="badge @badge.BadgeCss">@badge.Label</span></td>
+                                    <td class="text-end gl-num">@log.FetchedCount</td>
+                                    <td class="text-end gl-num fw-semibold">@log.ImportedCount</td>
+                                    <td class="text-end gl-num">@log.SkippedDuplicateCount</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="col-12 col-xl-6">
+        <div class="gl-card overflow-hidden h-100">
+            <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
+                <h2 class="h6 fw-semibold mb-0">Ostatnie importy sprzedaży GoPOS</h2>
+                <span class="small text-muted">Ostatnie 20</span>
+            </div>
+            @if (Model.SalesBatches.Count == 0)
+            {
+                <div class="text-center text-muted py-4 small">Brak zaimportowanych raportów CSV GoPOS.</div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm gl-table-hover mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Plik</th>
+                                <th>Zakres sprzedaży</th>
+                                <th class="text-end">Wiersze</th>
+                                <th class="text-end">Zaimportowano</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var batch in Model.SalesBatches)
+                            {
+                                <tr>
+                                    <td class="fw-medium">@batch.FileName</td>
+                                    <td class="gl-num">@PolishUiFormatter.FormatDate(batch.DateFrom) – @PolishUiFormatter.FormatDate(batch.DateTo)</td>
+                                    <td class="text-end gl-num fw-semibold">@batch.RowCount</td>
+                                    <td class="text-end gl-num text-muted">@PolishUiFormatter.FormatWarsawDateTime(batch.ImportedAtUtc)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+</div>

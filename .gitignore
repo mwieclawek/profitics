@@ -1,0 +1,33 @@
+# .NET / Visual Studio / Rider / VS Code
+bin/
+obj/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+*.DotSettings.user
+TestResults/
+coverage/
+*.trx
+*.coverage
+
+# Environment & Secrets
+.env
+*.pfx
+*.p12
+*.pem
+*.key
+appsettings.Local.json
+
+# Azurite & Docker local volumes
+__blobstorage__/
+__queuestorage__/
+__tablestorage__/
+__azurite_db_*.json
+
+# OS / Misc
+.DS_Store
+Thumbs.db

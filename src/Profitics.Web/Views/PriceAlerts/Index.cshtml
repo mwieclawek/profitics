@@ -1,0 +1,114 @@
+@model PriceAlertsViewModel
+@{
+    ViewData["Title"] = "Alerty Cenowe (>5%)";
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Alerty Cenowe Dostawców</h1>
+        <p class="text-muted mb-0">
+            Automatyczne wykrywanie wzrostów jednostkowej ceny netto (&gt;@PolishUiFormatter.FormatDecimal(Model.ThresholdPercent)%) pomiędzy kolejnymi fakturami tego samego dostawcy.
+        </p>
+    </div>
+</div>
+
+<!-- Filter Bar -->
+<div class="gl-card p-3 mb-4">
+    <form asp-action="Index" method="get" class="row g-2 align-items-end">
+        <div class="col-6 col-md-3">
+            <label for="alertDateFrom" class="form-label small fw-semibold mb-1">Data faktury od</label>
+            <input id="alertDateFrom" type="date" name="dateFrom" value="@PolishUiFormatter.FormatIsoDate(Model.DateFrom)" class="form-control form-control-sm" />
+        </div>
+        <div class="col-6 col-md-3">
+            <label for="alertDateTo" class="form-label small fw-semibold mb-1">Data faktury do</label>
+            <input id="alertDateTo" type="date" name="dateTo" value="@PolishUiFormatter.FormatIsoDate(Model.DateTo)" class="form-control form-control-sm" />
+        </div>
+        <div class="col-6 col-md-3">
+            <label for="alertThreshold" class="form-label small fw-semibold mb-1">Próg wzrostu ceny (%)</label>
+            <input id="alertThreshold" type="text" name="thresholdPercent"
+                   value="@Model.ThresholdPercent.ToString("0.00", PolishUiFormatter.PolishCulture)"
+                   class="form-control form-control-sm" placeholder="5,00" />
+        </div>
+        <div class="col-6 col-md-3 d-flex gap-2">
+            <button type="submit" class="btn btn-dark btn-sm flex-grow-1">Filtruj alerty</button>
+            <a asp-action="Index" class="btn btn-outline-secondary btn-sm">Ostatnie 30 dni</a>
+        </div>
+    </form>
+</div>
+
+<!-- Alerts Table -->
+<div class="gl-card overflow-hidden">
+    <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
+        <span class="small text-muted">
+            Okres: <strong>@PolishUiFormatter.FormatDate(Model.DateFrom)</strong> – <strong>@PolishUiFormatter.FormatDate(Model.DateTo)</strong>
+            &middot; Wykryte podwyżki: <strong class="text-danger">@Model.Alerts.Count</strong>
+        </span>
+        @if (Model.Alerts.Count > 0)
+        {
+            <span class="badge text-bg-danger">
+                Maks. wzrost: +@PolishUiFormatter.FormatDecimal(Model.Alerts.Max(a => a.PriceChangePercent))%
+            </span>
+        }
+    </div>
+
+    @if (Model.Alerts.Count == 0)
+    {
+        <div class="text-center text-muted py-5">
+            <i class="bi bi-shield-check fs-1 text-success d-block mb-2"></i>
+            Brak alertów cenowych powyżej @PolishUiFormatter.FormatDecimal(Model.ThresholdPercent)% w wybranym przedziale dat.
+        </div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-hover gl-table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Produkt</th>
+                        <th>Jm.</th>
+                        <th>Dostawca</th>
+                        <th>Poprzednia faktura</th>
+                        <th class="text-end">Poprzednia cena netto</th>
+                        <th>Aktualna faktura</th>
+                        <th class="text-end">Nowa cena netto</th>
+                        <th class="text-end">Wzrost (%)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var alert in Model.Alerts)
+                    {
+                        <tr>
+                            <td class="fw-semibold">@alert.ProductName</td>
+                            <td>@alert.UnitOfMeasure</td>
+                            <td>
+                                <div>@alert.SupplierName</div>
+                                <div class="small text-muted gl-num">NIP: @alert.SupplierNip</div>
+                            </td>
+                            <td>
+                                <div class="gl-num">@alert.PreviousInvoiceNumber</div>
+                                <div class="small text-muted gl-num">@PolishUiFormatter.FormatDate(alert.PreviousIssueDate)</div>
+                            </td>
+                            <td class="text-end gl-num text-muted">
+                                @PolishUiFormatter.FormatDecimal(alert.PreviousUnitNetPrice, 4) zł
+                            </td>
+                            <td>
+                                <a asp-controller="Invoices" asp-action="Details" asp-route-id="@alert.InvoiceId" class="fw-semibold text-decoration-none gl-num">
+                                    @alert.InvoiceNumber
+                                </a>
+                                <div class="small text-muted gl-num">@PolishUiFormatter.FormatDate(alert.IssueDate)</div>
+                            </td>
+                            <td class="text-end gl-num fw-bold">
+                                @PolishUiFormatter.FormatDecimal(alert.CurrentUnitNetPrice, 4) zł
+                            </td>
+                            <td class="text-end">
+                                <span class="badge text-bg-danger gl-num fs-6">
+                                    +@PolishUiFormatter.FormatDecimal(alert.PriceChangePercent)%
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>

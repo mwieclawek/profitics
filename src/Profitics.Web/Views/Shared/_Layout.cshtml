@@ -1,0 +1,108 @@
+@{
+    var currentController = ViewContext.RouteData.Values["controller"]?.ToString() ?? string.Empty;
+    var pageTitle = ViewData["Title"]?.ToString();
+    var fullTitle = string.IsNullOrWhiteSpace(pageTitle)
+        ? "Profitics — Kontrola Kosztów HoReCa"
+        : $"{pageTitle} — Profitics";
+}
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@fullTitle</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" crossorigin="anonymous" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" crossorigin="anonymous" />
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+</head>
+<body>
+    <header>
+        <nav class="navbar navbar-expand-lg navbar-dark navbar-gastro">
+            <div class="container-fluid px-3 px-lg-4">
+                <a class="navbar-brand d-flex align-items-center gap-2 fw-bold" asp-controller="Dashboard" asp-action="Index">
+                    <i class="bi bi-graph-up-arrow text-info"></i>
+                    <span>Profitics</span>
+                    <span class="badge bg-info text-dark fw-semibold d-none d-sm-inline-block" style="font-size: 0.68rem;">HoReCa</span>
+                </a>
+                <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNavbar" aria-controls="mainNavbar" aria-expanded="false" aria-label="Przełącz nawigację">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+                <div class="collapse navbar-collapse" id="mainNavbar">
+                    <ul class="navbar-nav me-auto mb-2 mb-lg-0 gap-1 ms-lg-3">
+                        <li class="nav-item">
+                            <a class="nav-link @(currentController == "Dashboard" ? "active" : string.Empty)" asp-controller="Dashboard" asp-action="Index">
+                                <i class="bi bi-speedometer2 me-1"></i>Panel Kontrolny
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link @(currentController == "Invoices" ? "active" : string.Empty)" asp-controller="Invoices" asp-action="Index">
+                                <i class="bi bi-receipt-cutoff me-1"></i>Faktury i Płatności
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link @(currentController == "Uploads" ? "active" : string.Empty)" asp-controller="Uploads" asp-action="Index">
+                                <i class="bi bi-cloud-upload me-1"></i>Import XML / CSV
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link @(currentController == "PriceAlerts" ? "active" : string.Empty)" asp-controller="PriceAlerts" asp-action="Index">
+                                <i class="bi bi-exclamation-triangle me-1"></i>Alerty Cenowe
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link @(currentController == "Rules" ? "active" : string.Empty)" asp-controller="Rules" asp-action="Index">
+                                <i class="bi bi-sliders me-1"></i>Reguły
+                            </a>
+                        </li>
+                    </ul>
+                    <div class="d-flex align-items-center gap-2">
+                        <a href="/swagger" target="_blank" rel="noopener noreferrer" class="btn btn-outline-light btn-sm">
+                            <i class="bi bi-braces me-1"></i>Swagger API
+                        </a>
+                        <a href="/hangfire" target="_blank" rel="noopener noreferrer" class="btn btn-outline-info btn-sm">
+                            <i class="bi bi-clock-history me-1"></i>Hangfire
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </nav>
+    </header>
+
+    <main class="container-fluid px-3 px-lg-4 py-4">
+        @if (TempData["SuccessMessage"] is string successMsg && !string.IsNullOrWhiteSpace(successMsg))
+        {
+            <div class="alert alert-success alert-dismissible fade show shadow-sm" role="alert">
+                <i class="bi bi-check-circle-fill me-2"></i>@successMsg
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Zamknij"></button>
+            </div>
+        }
+        @if (TempData["WarningMessage"] is string warningMsg && !string.IsNullOrWhiteSpace(warningMsg))
+        {
+            <div class="alert alert-warning alert-dismissible fade show shadow-sm" role="alert">
+                <i class="bi bi-exclamation-circle-fill me-2"></i>@warningMsg
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Zamknij"></button>
+            </div>
+        }
+        @if (TempData["ErrorMessage"] is string errorMsg && !string.IsNullOrWhiteSpace(errorMsg))
+        {
+            <div class="alert alert-danger alert-dismissible fade show shadow-sm" role="alert">
+                <i class="bi bi-x-octagon-fill me-2"></i>@errorMsg
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Zamknij"></button>
+            </div>
+        }
+
+        @RenderBody()
+    </main>
+
+    <footer class="gl-footer py-3 mt-auto">
+        <div class="container-fluid px-3 px-lg-4 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span><strong>Profitics</strong> — Kontrola Kosztów HoReCa (KSeF 2.0 &amp; GoPOS)</span>
+            <span class="text-muted">Wszystkie dane demonstracyjne używają syntetycznych numerów NIP 999*</span>
+        </div>
+    </footer>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>

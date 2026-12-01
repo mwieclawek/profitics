@@ -1,0 +1,604 @@
+@using System.Text.Json
+@model DashboardViewModel
+@{
+    ViewData["Title"] = "Panel Kontrolny";
+
+    var foodBadge = PolishUiFormatter.GetCostBenchmarkBadge(Model.Kpis.FoodCostPercent);
+    var bevBadge = PolishUiFormatter.GetCostBenchmarkBadge(Model.Kpis.BeverageCostPercent);
+    var nonZeroCostCategories = Model.CostSummary.Where(c => c.TotalNet > 0m).ToList();
+
+    var donutLabelsJson = JsonSerializer.Serialize(nonZeroCostCategories.Select(c => c.CategoryName));
+    var donutValuesJson = JsonSerializer.Serialize(nonZeroCostCategories.Select(c => c.TotalNet));
+
+    var trendLabelsJson = JsonSerializer.Serialize(Model.MonthlyTrend.Select(t => t.Label));
+    var trendFoodJson = JsonSerializer.Serialize(Model.MonthlyTrend.Select(t => t.FoodCostPercent));
+    var trendBevJson = JsonSerializer.Serialize(Model.MonthlyTrend.Select(t => t.BeverageCostPercent));
+
+    var dashboardReturnUrl = Url.Action("Index", "Dashboard", new
+    {
+        preset = Model.ActivePreset == "custom" ? null : Model.ActivePreset,
+        dateFrom = Model.ActivePreset == "custom" ? PolishUiFormatter.FormatIsoDate(Model.DateFrom) : null,
+        dateTo = Model.ActivePreset == "custom" ? PolishUiFormatter.FormatIsoDate(Model.DateTo) : null
+    });
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Panel Kontrolny</h1>
+        <p class="text-muted mb-0">
+            Analiza kosztów KSeF i sprzedaży GoPOS za okres
+            <strong>@PolishUiFormatter.FormatDate(Model.DateFrom)</strong> – <strong>@PolishUiFormatter.FormatDate(Model.DateTo)</strong>
+        </p>
+    </div>
+
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <div class="btn-group btn-group-sm shadow-sm" role="group" aria-label="Szybkie zakresy dat">
+            <a asp-action="Index" asp-route-preset="30d"
+               class="btn gl-preset-btn @(Model.ActivePreset == "30d" ? "btn-primary active" : "btn-outline-secondary")">
+                Ostatnie 30 dni
+            </a>
+            <a asp-action="Index" asp-route-preset="current-month"
+               class="btn gl-preset-btn @(Model.ActivePreset == "current-month" ? "btn-primary active" : "btn-outline-secondary")">
+                Bieżący miesiąc
+            </a>
+            <a asp-action="Index" asp-route-preset="previous-month"
+               class="btn gl-preset-btn @(Model.ActivePreset == "previous-month" ? "btn-primary active" : "btn-outline-secondary")">
+                Poprzedni miesiąc
+            </a>
+            <a asp-action="Index" asp-route-preset="90d"
+               class="btn gl-preset-btn @(Model.ActivePreset == "90d" ? "btn-primary active" : "btn-outline-secondary")">
+                Ostatnie 90 dni
+            </a>
+        </div>
+
+        <form asp-action="Index" method="get" class="d-flex align-items-center gap-1 bg-white border rounded px-2 py-1 shadow-sm">
+            <label for="dashDateFrom" class="small text-muted mb-0">Od:</label>
+            <input id="dashDateFrom" type="date" name="dateFrom" class="form-control form-control-sm border-0 p-1"
+                   value="@PolishUiFormatter.FormatIsoDate(Model.DateFrom)" />
+            <label for="dashDateTo" class="small text-muted mb-0">Do:</label>
+            <input id="dashDateTo" type="date" name="dateTo" class="form-control form-control-sm border-0 p-1"
+                   value="@PolishUiFormatter.FormatIsoDate(Model.DateTo)" />
+            <button type="submit" class="btn btn-sm btn-dark">Zastosuj</button>
+        </form>
+    </div>
+</div>
+
+<!-- KPI Cards -->
+<div class="row g-3 mb-4">
+    <div class="col-12 col-sm-6 col-xl-4 col-xxl-2">
+        <div class="gl-card gl-kpi-card gl-kpi-primary p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <span class="gl-kpi-label">Food Cost %</span>
+                <span class="badge @foodBadge.BadgeCss">@foodBadge.Label</span>
+            </div>
+            <div class="gl-kpi-value mb-2">@PolishUiFormatter.FormatPercent(Model.Kpis.FoodCostPercent)</div>
+            <div class="small text-muted">
+                Kuchnia netto: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.KitchenCostsNet)</span><br />
+                Sprzedaż netto: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.KitchenSalesNet)</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-sm-6 col-xl-4 col-xxl-2">
+        <div class="gl-card gl-kpi-card gl-kpi-info p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <span class="gl-kpi-label">Beverage Cost %</span>
+                <span class="badge @bevBadge.BadgeCss">@bevBadge.Label</span>
+            </div>
+            <div class="gl-kpi-value mb-2">@PolishUiFormatter.FormatPercent(Model.Kpis.BeverageCostPercent)</div>
+            <div class="small text-muted">
+                Bar netto: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.BarCostsNet)</span><br />
+                Sprzedaż netto: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.BarSalesNet)</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-sm-6 col-xl-4 col-xxl-2">
+        <div class="gl-card gl-kpi-card gl-kpi-dark p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <span class="gl-kpi-label">Koszty netto ogółem</span>
+                <i class="bi bi-wallet2 text-secondary"></i>
+            </div>
+            <div class="gl-kpi-value mb-2">@PolishUiFormatter.FormatPln(Model.Kpis.TotalCostsNet)</div>
+            <div class="small text-muted">
+                Kuchnia + Bar: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.ActualKitchenAndBarCostNet)</span><br />
+                Sprzedaż kwalifikowana: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.TotalEligibleSalesNet)</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-sm-6 col-xl-4 col-xxl-2">
+        <div class="gl-card gl-kpi-card gl-kpi-warning p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <span class="gl-kpi-label">Suma rabatów (GoPOS)</span>
+                <i class="bi bi-tag text-warning"></i>
+            </div>
+            <div class="gl-kpi-value mb-2">@PolishUiFormatter.FormatPln(Model.Kpis.TotalDiscountAmount)</div>
+            <div class="small text-muted">
+                Wykluczone (napiwki): <span class="gl-num">@PolishUiFormatter.FormatPln(Model.Kpis.ExcludedSalesNet)</span><br />
+                Opakowania: <span class="gl-num">@PolishUiFormatter.FormatPln(Model.Kpis.PackagingSalesNet)</span>
+                @if (Model.Kpis.UnmappedSalesNet > 0m)
+                {
+                    <div class="mt-1">
+                        <a asp-controller="Rules" asp-action="Index" class="text-danger fw-semibold text-decoration-none">
+                            Nieprzypisane: @PolishUiFormatter.FormatPln(Model.Kpis.UnmappedSalesNet)
+                        </a>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-sm-6 col-xl-4 col-xxl-2">
+        <div class="gl-card gl-kpi-card gl-kpi-teal p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <span class="gl-kpi-label">Koszt KSeF vs Receptury GoPOS</span>
+                <i class="bi bi-arrow-left-right text-success"></i>
+            </div>
+            <div class="gl-kpi-value mb-2">@PolishUiFormatter.FormatPln(Model.Kpis.ActualKitchenAndBarCostNet)</div>
+            <div class="small text-muted">
+                Receptury GoPOS: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Kpis.TotalTheoreticalPosCost)</span><br />
+                Odchylenie:
+                <span class="gl-num fw-semibold @(Model.Kpis.CostVarianceAmount > 0m ? "text-danger" : "text-success")">
+                    @(Model.Kpis.CostVarianceAmount > 0m ? "+" : string.Empty)@PolishUiFormatter.FormatPln(Model.Kpis.CostVarianceAmount)
+                </span>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-sm-6 col-xl-4 col-xxl-2">
+        <div class="gl-card gl-kpi-card gl-kpi-danger p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <span class="gl-kpi-label">Zaległe płatności</span>
+                <span class="badge text-bg-danger">@Model.Liabilities.OverdueCount faktur</span>
+            </div>
+            <div class="gl-kpi-value mb-2 text-danger">@PolishUiFormatter.FormatPln(Model.Liabilities.OverdueTotal)</div>
+            <div class="small text-muted">
+                Najbliższe 7 dni: <span class="gl-num fw-semibold">@PolishUiFormatter.FormatPln(Model.Liabilities.DueWithin7DaysTotal)</span><br />
+                <a asp-controller="Invoices" asp-action="Index" asp-route-status="@PaymentStatus.Overdue" class="text-decoration-none">
+                    Przejdź do zaległych &rarr;
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Charts Row -->
+<div class="row g-4 mb-4">
+    <div class="col-12 col-lg-5">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h2 class="h5 fw-semibold mb-0">Struktura kosztów wg kategorii (netto)</h2>
+                <span class="small text-muted">Udział %</span>
+            </div>
+            @if (nonZeroCostCategories.Count == 0)
+            {
+                <div class="text-center text-muted py-5">
+                    <i class="bi bi-pie-chart fs-1 d-block mb-2"></i>
+                    Brak faktur kosztowych w wybranym okresie.
+                </div>
+            }
+            else
+            {
+                <div class="gl-chart-container mb-3">
+                    <canvas id="costStructureChart"></canvas>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Kategoria</th>
+                                <th class="text-end">Faktury</th>
+                                <th class="text-end">Netto</th>
+                                <th class="text-end">Udział</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in Model.CostSummary)
+                            {
+                                <tr>
+                                    <td>@item.CategoryName</td>
+                                    <td class="text-end gl-num">@item.InvoiceCount</td>
+                                    <td class="text-end gl-num">@PolishUiFormatter.FormatPln(item.TotalNet)</td>
+                                    <td class="text-end gl-num">@PolishUiFormatter.FormatDecimal(item.SharePercent)%</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="col-12 col-lg-7">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h2 class="h5 fw-semibold mb-0">Trend Food Cost % vs Beverage Cost %</h2>
+                <span class="small text-muted">Ostatnie miesiące (cel &le; 30%)</span>
+            </div>
+            @if (Model.MonthlyTrend.Count == 0)
+            {
+                <div class="text-center text-muted py-5">
+                    <i class="bi bi-graph-up fs-1 d-block mb-2"></i>
+                    Brak danych historycznych do wygenerowania trendu miesięcznego.
+                </div>
+            }
+            else
+            {
+                <div class="gl-chart-container mb-3">
+                    <canvas id="monthlyTrendChart"></canvas>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Miesiąc</th>
+                                <th class="text-end">Koszt Kuchnia</th>
+                                <th class="text-end">Sprzedaż Kuchnia</th>
+                                <th class="text-end">Food Cost %</th>
+                                <th class="text-end">Beverage Cost %</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var point in Model.MonthlyTrend)
+                            {
+                                <tr>
+                                    <td class="fw-semibold">@point.Label</td>
+                                    <td class="text-end gl-num">@PolishUiFormatter.FormatPln(point.KitchenCostsNet)</td>
+                                    <td class="text-end gl-num">@PolishUiFormatter.FormatPln(point.KitchenSalesNet)</td>
+                                    <td class="text-end gl-num">@PolishUiFormatter.FormatPercent(point.FoodCostPercent)</td>
+                                    <td class="text-end gl-num">@PolishUiFormatter.FormatPercent(point.BeverageCostPercent)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<!-- Liabilities & Price Alerts Row -->
+<div class="row g-4">
+    <div class="col-12 col-xl-6">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <h2 class="h5 fw-semibold mb-0">Zobowiązania płatnicze</h2>
+                <a asp-controller="Invoices" asp-action="Index" class="btn btn-outline-primary btn-sm">
+                    Wszystkie faktury
+                </a>
+            </div>
+
+            <ul class="nav nav-tabs mb-3" id="liabilitiesTabs" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link active" id="tab-overdue-btn" data-bs-toggle="tab" data-bs-target="#tab-overdue" type="button" role="tab">
+                        Przeterminowane
+                        <span class="badge text-bg-danger ms-1">@Model.Liabilities.OverdueCount</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tab-7d-btn" data-bs-toggle="tab" data-bs-target="#tab-7d" type="button" role="tab">
+                        Najbliższe 7 dni
+                        <span class="badge text-bg-warning ms-1">@Model.Liabilities.DueWithin7DaysCount</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tab-14d-btn" data-bs-toggle="tab" data-bs-target="#tab-14d" type="button" role="tab">
+                        Najbliższe 14 dni
+                        <span class="badge text-bg-info ms-1">@Model.Liabilities.DueWithin14DaysCount</span>
+                    </button>
+                </li>
+            </ul>
+
+            <div class="tab-content">
+                <div class="tab-pane fade show active" id="tab-overdue" role="tabpanel">
+                    @if (Model.Liabilities.OverdueItems.Count == 0)
+                    {
+                        <p class="text-muted mb-0 py-3">Brak przeterminowanych zobowiązań.</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm gl-table-hover mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Faktura / Dostawca</th>
+                                        <th>Termin</th>
+                                        <th class="text-end">Pozostało</th>
+                                        <th class="text-end">Akcja</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var item in Model.Liabilities.OverdueItems)
+                                    {
+                                        <tr>
+                                            <td>
+                                                <a asp-controller="Invoices" asp-action="Details" asp-route-id="@item.InvoiceId" class="fw-semibold text-decoration-none">
+                                                    @item.InvoiceNumber
+                                                </a>
+                                                <div class="small text-muted">@item.SupplierName</div>
+                                            </td>
+                                            <td>
+                                                <span class="gl-num">@PolishUiFormatter.FormatDate(item.DueDate)</span>
+                                                <div class="small text-danger fw-semibold">@Math.Abs(item.DaysUntilDue) dni po terminie</div>
+                                            </td>
+                                            <td class="text-end gl-num fw-semibold text-danger">@PolishUiFormatter.FormatPln(item.RemainingAmount)</td>
+                                            <td class="text-end">
+                                                <form asp-controller="Invoices" asp-action="MarkAsPaid" method="post" class="d-inline">
+                                                    <input type="hidden" name="id" value="@item.InvoiceId" />
+                                                    <input type="hidden" name="returnUrl" value="@dashboardReturnUrl" />
+                                                    <button type="submit" class="btn btn-success btn-sm">Opłać</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+
+                <div class="tab-pane fade" id="tab-7d" role="tabpanel">
+                    @if (Model.Liabilities.DueWithin7DaysItems.Count == 0)
+                    {
+                        <p class="text-muted mb-0 py-3">Brak płatności przypadających w ciągu najbliższych 7 dni.</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm gl-table-hover mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Faktura / Dostawca</th>
+                                        <th>Termin</th>
+                                        <th class="text-end">Pozostało</th>
+                                        <th class="text-end">Akcja</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var item in Model.Liabilities.DueWithin7DaysItems)
+                                    {
+                                        <tr>
+                                            <td>
+                                                <a asp-controller="Invoices" asp-action="Details" asp-route-id="@item.InvoiceId" class="fw-semibold text-decoration-none">
+                                                    @item.InvoiceNumber
+                                                </a>
+                                                <div class="small text-muted">@item.SupplierName</div>
+                                            </td>
+                                            <td>
+                                                <span class="gl-num">@PolishUiFormatter.FormatDate(item.DueDate)</span>
+                                                <div class="small text-muted">@(item.DaysUntilDue == 0 ? "Termin dziś" : $"Za {item.DaysUntilDue} dni")</div>
+                                            </td>
+                                            <td class="text-end gl-num fw-semibold">@PolishUiFormatter.FormatPln(item.RemainingAmount)</td>
+                                            <td class="text-end">
+                                                <form asp-controller="Invoices" asp-action="MarkAsPaid" method="post" class="d-inline">
+                                                    <input type="hidden" name="id" value="@item.InvoiceId" />
+                                                    <input type="hidden" name="returnUrl" value="@dashboardReturnUrl" />
+                                                    <button type="submit" class="btn btn-success btn-sm">Opłać</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+
+                <div class="tab-pane fade" id="tab-14d" role="tabpanel">
+                    @if (Model.Liabilities.DueWithin14DaysItems.Count == 0)
+                    {
+                        <p class="text-muted mb-0 py-3">Brak płatności przypadających w ciągu najbliższych 14 dni.</p>
+                    }
+                    else
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm gl-table-hover mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Faktura / Dostawca</th>
+                                        <th>Termin</th>
+                                        <th class="text-end">Pozostało</th>
+                                        <th class="text-end">Akcja</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var item in Model.Liabilities.DueWithin14DaysItems)
+                                    {
+                                        <tr>
+                                            <td>
+                                                <a asp-controller="Invoices" asp-action="Details" asp-route-id="@item.InvoiceId" class="fw-semibold text-decoration-none">
+                                                    @item.InvoiceNumber
+                                                </a>
+                                                <div class="small text-muted">@item.SupplierName</div>
+                                            </td>
+                                            <td>
+                                                <span class="gl-num">@PolishUiFormatter.FormatDate(item.DueDate)</span>
+                                                <div class="small text-muted">@(item.DaysUntilDue == 0 ? "Termin dziś" : $"Za {item.DaysUntilDue} dni")</div>
+                                            </td>
+                                            <td class="text-end gl-num fw-semibold">@PolishUiFormatter.FormatPln(item.RemainingAmount)</td>
+                                            <td class="text-end">
+                                                <form asp-controller="Invoices" asp-action="MarkAsPaid" method="post" class="d-inline">
+                                                    <input type="hidden" name="id" value="@item.InvoiceId" />
+                                                    <input type="hidden" name="returnUrl" value="@dashboardReturnUrl" />
+                                                    <button type="submit" class="btn btn-success btn-sm">Opłać</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-12 col-xl-6">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <h2 class="h5 fw-semibold mb-0">Alerty cenowe dostawców (&gt;5%)</h2>
+                <a asp-controller="PriceAlerts" asp-action="Index"
+                   asp-route-dateFrom="@PolishUiFormatter.FormatIsoDate(Model.DateFrom)"
+                   asp-route-dateTo="@PolishUiFormatter.FormatIsoDate(Model.DateTo)"
+                   class="btn btn-outline-danger btn-sm">
+                    Zobacz wszystkie alerty (@Model.PriceAlerts.Count)
+                </a>
+            </div>
+
+            @if (Model.PriceAlerts.Count == 0)
+            {
+                <div class="text-center text-muted py-4">
+                    <i class="bi bi-check2-circle fs-2 text-success d-block mb-2"></i>
+                    Brak wzrostów cen jednostkowych powyżej 5% w wybranym okresie.
+                </div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm gl-table-hover mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Produkt / Dostawca</th>
+                                <th class="text-end">Poprzednio</th>
+                                <th class="text-end">Obecnie</th>
+                                <th class="text-end">Wzrost</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var alert in Model.PriceAlerts.Take(8))
+                            {
+                                <tr>
+                                    <td>
+                                        <a asp-controller="Invoices" asp-action="Details" asp-route-id="@alert.InvoiceId" class="fw-semibold text-decoration-none">
+                                            @alert.ProductName
+                                        </a>
+                                        <div class="small text-muted">
+                                            @alert.SupplierName (@alert.UnitOfMeasure) &middot; @PolishUiFormatter.FormatDate(alert.IssueDate)
+                                        </div>
+                                    </td>
+                                    <td class="text-end gl-num text-muted">@PolishUiFormatter.FormatPln(alert.PreviousUnitNetPrice)</td>
+                                    <td class="text-end gl-num fw-semibold">@PolishUiFormatter.FormatPln(alert.CurrentUnitNetPrice)</td>
+                                    <td class="text-end">
+                                        <span class="badge text-bg-danger gl-num">+@PolishUiFormatter.FormatDecimal(alert.PriceChangePercent)%</span>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        (function () {
+            const donutCanvas = document.getElementById('costStructureChart');
+            if (donutCanvas && typeof Chart !== 'undefined') {
+                const donutLabels = @Html.Raw(donutLabelsJson);
+                const donutValues = @Html.Raw(donutValuesJson);
+
+                new Chart(donutCanvas, {
+                    type: 'doughnut',
+                    data: {
+                        labels: donutLabels,
+                        datasets: [{
+                            data: donutValues,
+                            backgroundColor: [
+                                '#0d6efd',
+                                '#0dcaf0',
+                                '#ffc107',
+                                '#6c757d',
+                                '#198754',
+                                '#6610f2',
+                                '#dc3545'
+                            ],
+                            borderWidth: 2,
+                            borderColor: '#ffffff'
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom' },
+                            tooltip: {
+                                callbacks: {
+                                    label: function (ctx) {
+                                        const val = Number(ctx.parsed || 0).toLocaleString('pl-PL', {
+                                            minimumFractionDigits: 2,
+                                            maximumFractionDigits: 2
+                                        });
+                                        return `${ctx.label}: ${val} zł`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            const trendCanvas = document.getElementById('monthlyTrendChart');
+            if (trendCanvas && typeof Chart !== 'undefined') {
+                const trendLabels = @Html.Raw(trendLabelsJson);
+                const trendFood = @Html.Raw(trendFoodJson);
+                const trendBev = @Html.Raw(trendBevJson);
+
+                new Chart(trendCanvas, {
+                    type: 'line',
+                    data: {
+                        labels: trendLabels,
+                        datasets: [
+                            {
+                                label: 'Food Cost % (Kuchnia)',
+                                data: trendFood,
+                                borderColor: '#0d6efd',
+                                backgroundColor: 'rgba(13, 110, 253, 0.12)',
+                                tension: 0.25,
+                                spanGaps: true,
+                                fill: false
+                            },
+                            {
+                                label: 'Beverage Cost % (Bar)',
+                                data: trendBev,
+                                borderColor: '#0dcaf0',
+                                backgroundColor: 'rgba(13, 202, 240, 0.12)',
+                                tension: 0.25,
+                                spanGaps: true,
+                                fill: false
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                ticks: {
+                                    callback: function (value) { return value + '%'; }
+                                }
+                            }
+                        },
+                        plugins: {
+                            legend: { position: 'bottom' },
+                            tooltip: {
+                                callbacks: {
+                                    label: function (ctx) {
+                                        if (ctx.parsed.y === null || ctx.parsed.y === undefined) {
+                                            return `${ctx.dataset.label}: Brak danych`;
+                                        }
+                                        return `${ctx.dataset.label}: ${ctx.parsed.y.toLocaleString('pl-PL', { minimumFractionDigits: 2 })}%`;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        })();
+    </script>
+}
