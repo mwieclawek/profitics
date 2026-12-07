@@ -33,9 +33,14 @@ public sealed class KsefOptions
     public string CertificatePassword { get; set; } = string.Empty;
 
     /// <summary>
-    /// Overlap window in minutes subtracted from the last sync timestamp to avoid boundary misses.
+    /// Overlap window in minutes subtracted from the last KSeF sync cursor to avoid boundary misses.
     /// </summary>
-    public int OverlapMinutes { get; set; } = 5;
+    public int OverlapMinutes { get; set; } = 15;
+
+    /// <summary>
+    /// Maximum number of concurrent XML download requests per sync chunk (clamped 1..4, default 2).
+    /// </summary>
+    public int MaxConcurrentXmlDownloads { get; set; } = 2;
 
     /// <summary>
     /// Cron expression for the recurring Hangfire KSeF sync job.

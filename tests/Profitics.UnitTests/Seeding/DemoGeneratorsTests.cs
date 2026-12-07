@@ -265,8 +265,10 @@ public sealed partial class DemoGeneratorsTests
         // Act
         await seeder.SeedAsync();
 
-        // Assert: 5 supplier NIP rules (9990000072 MakroMix intentionally omitted to showcase keyword rules)
-        capturedRules.Should().HaveCount(5);
+        // Assert: 5 supplier NIP rules + 14 demo product keyword rules (9990000072 MakroMix intentionally omitted to showcase keyword rules)
+        capturedRules.Should().HaveCount(19);
+        capturedRules.Count(r => r.RuleType == RuleType.SupplierNip).Should().Be(5);
+        capturedRules.Count(r => r.RuleType == RuleType.ProductKeyword).Should().Be(14);
         capturedRules.Select(r => r.Pattern).Should().NotContain(SyntheticKsefXmlGenerator.MakroMixNip);
         await unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
 

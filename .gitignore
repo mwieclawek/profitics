@@ -16,6 +16,8 @@ coverage/
 
 # Environment & Secrets
 .env
+.env.*
+!.env.example
 *.pfx
 *.p12
 *.pem

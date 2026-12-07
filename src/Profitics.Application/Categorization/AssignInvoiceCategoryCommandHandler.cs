@@ -52,7 +52,7 @@ public sealed class AssignInvoiceCategoryCommandHandler
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         invoice.AssignCategory(command.CategoryId, CategorizationSource.ManualOverride, utcNow);
 
-        if (command.CreateSupplierRule)
+        if (command.CreateSupplierRule && invoice.SupplierNip is not null)
         {
             var supplierRuleExists = await _ruleRepository.ExistsActiveRuleAsync(
                 RuleType.SupplierNip,

@@ -45,7 +45,7 @@ public sealed class CategorizationEngine : ICategorizationEngine
                 _logger.LogDebug(
                     "Categorized invoice {InvoiceNumber} (NIP {SupplierNip}) to category {CategoryId} via {Source}: {Reason}",
                     invoice.InvoiceNumber.Value,
-                    invoice.SupplierNip.Value,
+                    invoice.SupplierNip?.Value ?? "none",
                     decision.CategoryId,
                     decision.Source,
                     decision.MatchedReason);

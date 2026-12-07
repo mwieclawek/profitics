@@ -26,5 +26,16 @@ public sealed record SyncKsefInvoicesCommand(
     DateTime? OverrideToUtc = null)
     : ICommand<KsefSyncResultDto>;
 
+public sealed record StartKsefBackfillCommand(
+    DateTime FromUtc,
+    DateTime ToUtc)
+    : ICommand<KsefSyncStatusDto>;
+
+public sealed record StartKsefIncrementalSyncCommand
+    : ICommand<KsefSyncStatusDto>;
+
+public sealed record GetKsefSyncStatusQuery
+    : IQuery<KsefSyncStatusDto>;
+
 public sealed record GetKsefSyncLogsQuery(int Take = 20)
     : IQuery<IReadOnlyList<KsefSyncLogDto>>;

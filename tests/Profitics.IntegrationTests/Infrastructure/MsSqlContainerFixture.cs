@@ -1,7 +1,9 @@
 using Profitics.Application.Common.Interfaces;
 using Profitics.Infrastructure;
 using Profitics.Infrastructure.Persistence;
+using Profitics.Infrastructure.Seeding;
 using Profitics.Web;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -63,7 +65,9 @@ public sealed class MsSqlContainerFixture : IAsyncLifetime
             DELETE FROM dbo.SalesRecords;
             DELETE FROM dbo.SalesImportBatches;
             DELETE FROM dbo.KsefSyncLogs;
-            DELETE FROM dbo.CategorizationRules WHERE CreatedAtUtc <> '2026-01-01T00:00:00.000';
+            DELETE FROM dbo.AppUsers;
+            DELETE FROM dbo.KsefConfigurations;
+            DELETE FROM dbo.CategorizationRules;
             DELETE FROM dbo.SalesProductRules WHERE CreatedAtUtc <> '2026-01-01T00:00:00.000';
             """;
 
@@ -80,6 +84,7 @@ public sealed class MsSqlContainerFixture : IAsyncLifetime
         {
             ["ConnectionStrings:DefaultConnection"] = ConnectionString,
             ["ConnectionStrings:BlobStorage"] = "UseDevelopmentStorage=true",
+            ["Storage:Provider"] = "Azurite",
             ["Ksef:Mode"] = "Local",
             ["DemoMode:Enabled"] = demoModeEnabled ? "true" : "false"
         };
@@ -100,7 +105,13 @@ public sealed class MsSqlContainerFixture : IAsyncLifetime
         services.AddKsefStorageModule(configuration);
         services.AddCategorizationPaymentsModule();
         services.AddAnalyticsCsvModule();
+        services.AddSecurityModule();
+        services.AddExportsModule();
         services.AddWebModule(configuration);
+        services.TryAddScoped<SystemBaselineSeeder>();
+
+        services.RemoveAll<IDataProtectionProvider>();
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
 
         services.RemoveAll<IBlobStorageService>();
         services.AddSingleton<IBlobStorageService>(blobStorage ?? new InMemoryBlobStorageService());

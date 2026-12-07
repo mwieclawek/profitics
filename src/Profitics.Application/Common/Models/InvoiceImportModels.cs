@@ -32,6 +32,10 @@ public sealed record ParsedInvoiceDto(
     bool IsInitiallyPaid,
     IReadOnlyList<ParsedInvoiceLineDto> Lines);
 
+public sealed record KsefInvoiceMetadataDto(
+    string KsefNumber,
+    DateTime InvoicingTimestampUtc);
+
 public sealed record KsefFetchedInvoiceDto(
     string KsefNumber,
     DateTime InvoicingTimestampUtc,
@@ -41,13 +45,13 @@ public sealed record ImportInvoiceResultDto(
     Guid InvoiceId,
     string InvoiceNumber,
     string? KsefNumber,
-    string XmlSha256Hash,
+    string? XmlSha256Hash,
     int CategoryId,
     string CategoryName,
     CategorizationSource CategorizationSource,
     PaymentStatus PaymentStatus,
     decimal TotalGross,
-    string RawXmlBlobPath);
+    string? RawXmlBlobPath);
 
 public sealed record BatchImportItemFailureDto(
     string FileName,
@@ -80,4 +84,33 @@ public sealed record KsefSyncLogDto(
     int FetchedCount,
     int ImportedCount,
     int SkippedDuplicateCount,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    KsefSyncMode Mode = KsefSyncMode.Incremental,
+    DateTime? RequestedFromUtc = null,
+    DateTime? RequestedToUtc = null,
+    DateTime? CurrentChunkFromUtc = null,
+    DateTime? CurrentChunkToUtc = null,
+    int TotalChunks = 0,
+    int CompletedChunks = 0,
+    int FailedCount = 0,
+    int ResumeAttemptCount = 0);
+
+public sealed record KsefSyncStatusDto(
+    bool IsRunning,
+    Guid? ActiveRunId,
+    KsefSyncMode? Mode,
+    SyncStatus? Status,
+    DateTime? StartedAtUtc,
+    DateTime? RequestedFromUtc,
+    DateTime? RequestedToUtc,
+    DateTime? CurrentChunkFromUtc,
+    DateTime? CurrentChunkToUtc,
+    int TotalChunks,
+    int CompletedChunks,
+    int FetchedCount,
+    int ImportedCount,
+    int SkippedDuplicateCount,
+    int FailedCount,
+    DateTime? LastSyncedKsefTimestampUtc,
+    string? ErrorMessage,
+    KsefSyncLogDto? LastCompletedRun);

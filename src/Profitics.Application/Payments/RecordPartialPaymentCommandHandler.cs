@@ -39,7 +39,7 @@ public sealed class RecordPartialPaymentCommandHandler
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         var today = PolishTimeHelper.GetToday(_timeProvider);
 
-        var paymentResult = invoice.RecordPartialPayment(command.Amount, utcNow, today);
+        var paymentResult = invoice.RecordPartialPayment(command.Amount, utcNow, today, command.PaymentMethod);
         if (paymentResult.IsFailure)
         {
             return paymentResult.Error;

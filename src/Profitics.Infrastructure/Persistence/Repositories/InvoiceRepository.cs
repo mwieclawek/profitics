@@ -46,6 +46,49 @@ public sealed class InvoiceRepository : IInvoiceRepository
             .AnyAsync(x => x.KsefNumber == target, cancellationToken);
     }
 
+    public async Task<IReadOnlySet<string>> GetExistingKsefNumbersAsync(
+        IEnumerable<string> ksefNumbers,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ksefNumbers);
+
+        var validNumbers = new List<KsefReferenceNumber>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var raw in ksefNumbers)
+        {
+            var result = KsefReferenceNumber.Create(raw);
+            if (result.IsSuccess && seen.Add(result.Value.Value))
+            {
+                validNumbers.Add(result.Value);
+            }
+        }
+
+        if (validNumbers.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        const int batchSize = 500;
+
+        foreach (var batch in validNumbers.Chunk(batchSize))
+        {
+            var matches = await _dbContext.Invoices
+                .AsNoTracking()
+                .Where(x => x.KsefNumber != null && batch.Contains(x.KsefNumber))
+                .Select(x => x.KsefNumber!)
+                .ToListAsync(cancellationToken);
+
+            foreach (var match in matches)
+            {
+                existing.Add(match.Value);
+            }
+        }
+
+        return existing;
+    }
+
     public async Task<Invoice?> GetByIdWithLinesAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _dbContext.Invoices
@@ -142,6 +185,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
                 x.TotalGross,
                 x.PaidAmount,
                 x.PaymentStatus,
+                x.PaymentMethod,
                 x.CategoryId,
                 CategoryName = x.Category != null ? x.Category.Name : string.Empty,
                 x.CategorizationSource,
@@ -155,7 +199,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
                 row.Id,
                 row.KsefNumber?.Value,
                 row.InvoiceNumber.Value,
-                row.SupplierNip.Value,
+                row.SupplierNip?.Value,
                 row.SupplierName,
                 row.IssueDate,
                 row.DueDate,
@@ -171,7 +215,8 @@ public sealed class InvoiceRepository : IInvoiceRepository
                 row.CategoryName,
                 row.CategorizationSource,
                 row.IngestionSource,
-                row.LineCount))
+                row.LineCount,
+                row.PaymentMethod))
             .ToList();
 
         return new PagedResult<InvoiceSummaryDto>(items, totalCount, safePage, safePageSize);
@@ -212,7 +257,7 @@ public sealed class InvoiceRepository : IInvoiceRepository
                     row.Id,
                     row.InvoiceNumber.Value,
                     row.SupplierName,
-                    row.SupplierNip.Value,
+                    row.SupplierNip?.Value,
                     row.DueDate,
                     row.DueDate.DayNumber - referenceDate.DayNumber,
                     row.TotalGross,

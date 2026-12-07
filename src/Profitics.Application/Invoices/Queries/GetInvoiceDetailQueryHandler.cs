@@ -54,7 +54,7 @@ public sealed class GetInvoiceDetailQueryHandler
             invoice.KsefNumber?.Value,
             invoice.XmlSha256Hash,
             invoice.InvoiceNumber.Value,
-            invoice.SupplierNip.Value,
+            invoice.SupplierNip?.Value,
             invoice.SupplierName,
             invoice.BuyerNip?.Value,
             invoice.IssueDate,
@@ -75,7 +75,10 @@ public sealed class GetInvoiceDetailQueryHandler
             invoice.IngestionSource,
             invoice.RawXmlBlobPath,
             invoice.ImportedAtUtc,
-            lines);
+            lines,
+            invoice.PaymentMethod,
+            invoice.AttachmentBlobPath,
+            invoice.AttachmentFileName);
 
         return Result.Success(detail);
     }

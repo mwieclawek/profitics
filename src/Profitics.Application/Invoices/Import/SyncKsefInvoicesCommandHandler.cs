@@ -1,3 +1,4 @@
+using Profitics.Application.Common.Errors;
 using Profitics.Application.Common.Interfaces;
 using Profitics.Application.Common.Messaging;
 using Profitics.Application.Common.Models;
@@ -24,6 +25,7 @@ public sealed class SyncKsefInvoicesCommandHandler
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<SyncKsefInvoicesCommandHandler> _logger;
+    private readonly IKsefConfigurationRepository? _configRepository;
 
     public SyncKsefInvoicesCommandHandler(
         IKsefClient ksefClient,
@@ -31,7 +33,8 @@ public sealed class SyncKsefInvoicesCommandHandler
         ICommandHandler<UploadInvoiceXmlCommand, ImportInvoiceResultDto> uploadHandler,
         IUnitOfWork unitOfWork,
         TimeProvider timeProvider,
-        ILogger<SyncKsefInvoicesCommandHandler> logger)
+        ILogger<SyncKsefInvoicesCommandHandler> logger,
+        IKsefConfigurationRepository? configRepository = null)
     {
         _ksefClient = ksefClient;
         _syncLogRepository = syncLogRepository;
@@ -39,12 +42,22 @@ public sealed class SyncKsefInvoicesCommandHandler
         _unitOfWork = unitOfWork;
         _timeProvider = timeProvider;
         _logger = logger;
+        _configRepository = configRepository;
     }
 
     public async Task<Result<KsefSyncResultDto>> HandleAsync(
         SyncKsefInvoicesCommand command,
         CancellationToken cancellationToken = default)
     {
+        if (_configRepository is not null)
+        {
+            var config = await _configRepository.GetAsync(cancellationToken);
+            if (config is null || (config.ConnectionStatus == KsefConnectionStatus.NotConfigured && !config.HasStoredCredentials()))
+            {
+                return DomainErrors.KsefApi.NotConfigured;
+            }
+        }
+
         var startedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         var syncLog = KsefSyncLog.Start(startedAtUtc);
 

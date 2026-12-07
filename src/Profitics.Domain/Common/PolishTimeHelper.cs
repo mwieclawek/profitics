@@ -14,6 +14,12 @@ public static class PolishTimeHelper
         return DateOnly.FromDateTime(warsawTime.DateTime);
     }
 
+    public static DateTime GetLocalDateStartUtc(DateOnly localDate)
+    {
+        var unspecified = localDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+        return TimeZoneInfo.ConvertTimeToUtc(unspecified, WarsawTimeZone);
+    }
+
     private static TimeZoneInfo ResolveWarsawTimeZone()
     {
         try

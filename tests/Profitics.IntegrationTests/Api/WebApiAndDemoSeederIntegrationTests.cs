@@ -3,14 +3,17 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Profitics.Application.Common.Messaging;
 using Profitics.Application.Common.Models;
 using Profitics.Application.Common.Requests;
+using Profitics.Domain.Entities;
 using Profitics.Domain.Enums;
 using Profitics.Infrastructure.Seeding;
 using Profitics.IntegrationTests.Infrastructure;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Time.Testing;
+using Profitics.Web.Api;
 using Xunit;
 
 namespace Profitics.IntegrationTests.Api;
@@ -34,7 +37,13 @@ public sealed class WebApiAndDemoSeederIntegrationTests : IAsyncLifetime
     {
         var octTime = new FakeTimeProvider(new DateTimeOffset(2026, 10, 20, 10, 0, 0, TimeSpan.Zero));
         await using var factory = new ProfiticsWebFactory(_fixture.ConnectionString, octTime);
-        using var client = factory.CreateClient();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        // 0. Seed keyword rule "masło" -> Kitchen (clean startup contains 0 categorization rules)
+        var createRuleResponse = await client.PostAsJsonAsync(
+            "/api/v1/categorization-rules",
+            new CreateCategorizationRuleRequest(RuleType.ProductKeyword, "masło", CostCategory.KitchenId, 11));
+        createRuleResponse.StatusCode.Should().Be(HttpStatusCode.Created);
 
         // 1. Upload two sequential KSeF XML invoices with +12% unit price jump
         var xml1 = TestDataFactory.BuildKsefFa2Xml(
@@ -113,10 +122,17 @@ public sealed class WebApiAndDemoSeederIntegrationTests : IAsyncLifetime
         await using var sp = _fixture.BuildServiceProvider(fixedTime, blobStorage, demoModeEnabled: true);
         await using var scope = sp.CreateAsyncScope();
 
+        var baselineSeeder = scope.ServiceProvider.GetRequiredService<SystemBaselineSeeder>();
+        await baselineSeeder.SeedAsync();
+
         var seeder = scope.ServiceProvider.GetRequiredService<DemoDataSeeder>();
         await seeder.SeedAsync();
         // Second call must be a clean no-op
         await seeder.SeedAsync();
+
+        await using var verifyDb = _fixture.CreateDbContext();
+        var users = await verifyDb.AppUsers.ToListAsync();
+        users.Should().ContainSingle(u => u.Email == SystemBaselineSeeder.DefaultAdminEmail);
 
         var listHandler = scope.ServiceProvider
             .GetRequiredService<IQueryHandler<GetInvoicesListQuery, PagedResult<InvoiceSummaryDto>>>();

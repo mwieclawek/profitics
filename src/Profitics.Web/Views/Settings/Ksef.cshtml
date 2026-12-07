@@ -1,0 +1,212 @@
+@model KsefSettingsViewModel
+@{
+    ViewData["Title"] = "Ustawienia KSeF 2.0";
+    var statusBadge = PolishUiFormatter.GetKsefConnectionStatusBadge(Model.ConnectionStatus);
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">Konfiguracja integracji KSeF 2.0</h1>
+        <p class="text-muted mb-0">
+            Bezpieczne zarządzanie numerem NIP firmy, środowiskiem Ministerstwa Finansów oraz zaszyfrowanymi poświadczeniami.
+        </p>
+    </div>
+
+    <form asp-controller="Settings" asp-action="TestKsef" method="post">
+        <button type="submit" class="btn btn-dark" @(Model.ConnectionStatus == KsefConnectionStatus.NotConfigured && !Model.HasToken && !Model.HasCertificate ? "disabled" : null)>
+            <i class="bi bi-plug me-1"></i>Testuj połączenie
+        </button>
+    </form>
+</div>
+
+<div class="row g-4">
+    <!-- Status Summary -->
+    <div class="col-12 col-lg-4">
+        <div class="gl-card p-3 p-md-4 h-100">
+            <h2 class="h5 fw-semibold mb-3">Status połączenia</h2>
+
+            <div class="mb-3">
+                <span class="badge @statusBadge.BadgeCss fs-6">@statusBadge.Label</span>
+            </div>
+
+            <dl class="row small mb-0">
+                <dt class="col-6 text-muted">Ostatni test</dt>
+                <dd class="col-6 text-end gl-num">
+                    @(Model.LastConnectionTestAtUtc.HasValue
+                        ? PolishUiFormatter.FormatWarsawDateTime(Model.LastConnectionTestAtUtc.Value)
+                        : "Brak")
+                </dd>
+
+                <dt class="col-6 text-muted">Token KSeF</dt>
+                <dd class="col-6 text-end">
+                    @if (Model.HasToken)
+                    {
+                        <span class="badge text-bg-light border text-dark gl-num">
+                            <i class="bi bi-shield-lock me-1 text-success"></i>@(Model.MaskedToken ?? "Zapisany")
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">Nie zapisano</span>
+                    }
+                </dd>
+
+                <dt class="col-6 text-muted">Certyfikat XAdES</dt>
+                <dd class="col-6 text-end">
+                    @if (Model.HasCertificate)
+                    {
+                        <span class="badge text-bg-light border text-dark">
+                            <i class="bi bi-file-earmark-lock me-1 text-success"></i>Zapisano (.p12)
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">Nie wgrano</span>
+                    }
+                </dd>
+            </dl>
+
+            @if (!string.IsNullOrWhiteSpace(Model.LastErrorMessage))
+            {
+                <div class="alert alert-danger small mt-3 mb-0">
+                    <strong>Ostatni komunikat błędu:</strong><br />
+                    @Model.LastErrorMessage
+                </div>
+            }
+
+            <div class="alert alert-info small mt-3 mb-0">
+                <i class="bi bi-lock-fill me-1"></i>
+                Tokeny i hasła certyfikatów są szyfrowane za pomocą <code>IDataProtectionProvider</code> i nigdy nie są wyświetlane w formie jawnej.
+            </div>
+        </div>
+    </div>
+
+    <!-- Configuration Form -->
+    <div class="col-12 col-lg-8">
+        <div class="gl-card p-3 p-md-4">
+            <h2 class="h5 fw-semibold mb-3">Parametry uwierzytelniania i synchronizacji</h2>
+
+            @if (!ViewData.ModelState.IsValid)
+            {
+                <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2 small" role="alert"></div>
+            }
+
+            <form asp-controller="Settings" asp-action="Ksef" method="post" enctype="multipart/form-data">
+                <div class="row g-3">
+                    <div class="col-12 col-md-6">
+                        <label asp-for="CompanyNip" class="form-label small fw-semibold"></label>
+                        <input asp-for="CompanyNip" class="form-control gl-num" placeholder="np. 9990000089" />
+                        <span asp-validation-for="CompanyNip" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label asp-for="Environment" class="form-label small fw-semibold"></label>
+                        <select asp-for="Environment" class="form-select">
+                            <option value="@KsefEnvironment.Test">@PolishUiFormatter.GetKsefEnvironmentLabel(KsefEnvironment.Test)</option>
+                            <option value="@KsefEnvironment.Demo">@PolishUiFormatter.GetKsefEnvironmentLabel(KsefEnvironment.Demo)</option>
+                            <option value="@KsefEnvironment.Production">@PolishUiFormatter.GetKsefEnvironmentLabel(KsefEnvironment.Production)</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12">
+                        <label asp-for="AuthMode" class="form-label small fw-semibold"></label>
+                        <select asp-for="AuthMode" id="ksefAuthModeSelect" class="form-select">
+                            <option value="@KsefAuthMode.Token">@PolishUiFormatter.GetKsefAuthModeLabel(KsefAuthMode.Token)</option>
+                            <option value="@KsefAuthMode.XadesCertificate">@PolishUiFormatter.GetKsefAuthModeLabel(KsefAuthMode.XadesCertificate)</option>
+                        </select>
+                    </div>
+
+                    <!-- Token Auth Section -->
+                    <div class="col-12" id="tokenAuthSection">
+                        <div class="p-3 bg-light rounded border">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <label asp-for="PlaintextToken" class="form-label small fw-semibold mb-0"></label>
+                                @if (Model.HasToken)
+                                {
+                                    <span class="badge text-bg-success">Skonfigurowany: @(Model.MaskedToken ?? "****")</span>
+                                }
+                            </div>
+                            <input asp-for="PlaintextToken" class="form-control" autocomplete="off"
+                                   placeholder="@(Model.HasToken ? "Pozostaw puste, aby zachować obecny token" : "Wklej token wygenerowany w portalu KSeF")" />
+                            <div class="form-text">Nowy token zastąpi dotychczas zapisany sekret po zapisaniu formularza.</div>
+                        </div>
+                    </div>
+
+                    <!-- XAdES Certificate Section -->
+                    <div class="col-12" id="certAuthSection">
+                        <div class="p-3 bg-light rounded border">
+                            <div class="row g-3">
+                                <div class="col-12 col-md-6">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <label asp-for="CertificateFile" class="form-label small fw-semibold mb-0"></label>
+                                        @if (Model.HasCertificate)
+                                        {
+                                            <span class="badge text-bg-success">Zapisano</span>
+                                        }
+                                    </div>
+                                    <input asp-for="CertificateFile" type="file" class="form-control form-control-sm" accept=".p12,.pfx" />
+                                    <div class="form-text">Pozostaw puste, aby zachować aktualny certyfikat.</div>
+                                </div>
+                                <div class="col-12 col-md-6">
+                                    <label asp-for="CertificatePassword" class="form-label small fw-semibold"></label>
+                                    <input asp-for="CertificatePassword" class="form-control form-control-sm" autocomplete="off"
+                                           placeholder="Pozostaw puste, aby zachować obecne hasło" />
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Sync Schedule -->
+                    <div class="col-12 col-md-7 d-flex align-items-center">
+                        <div class="form-check form-switch mt-2">
+                            <input asp-for="AutoSyncEnabled" class="form-check-input" role="switch" />
+                            <label asp-for="AutoSyncEnabled" class="form-check-label small fw-semibold"></label>
+                        </div>
+                    </div>
+
+                    <div class="col-12 col-md-5">
+                        <label asp-for="SyncIntervalMinutes" class="form-label small fw-semibold"></label>
+                        <input asp-for="SyncIntervalMinutes" type="number" min="5" max="1440" class="form-control form-control-sm gl-num" />
+                        <span asp-validation-for="SyncIntervalMinutes" class="text-danger small"></span>
+                    </div>
+                </div>
+
+                <div class="mt-4 d-flex flex-wrap gap-2">
+                    <button type="submit" class="btn btn-primary fw-semibold">
+                        <i class="bi bi-save me-1"></i>Zapisz konfigurację KSeF
+                    </button>
+                    <a asp-controller="Uploads" asp-action="Index" class="btn btn-outline-secondary">
+                        Przejdź do importu i synchronizacji
+                    </a>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+@if (Model.SyncPanel is not null)
+{
+    <div class="mt-4">
+        <partial name="_KsefSyncPanel" model="Model.SyncPanel" />
+    </div>
+}
+
+@section Scripts {
+    <script>
+        (function () {
+            const authSelect = document.getElementById('ksefAuthModeSelect');
+            const tokenSection = document.getElementById('tokenAuthSection');
+            const certSection = document.getElementById('certAuthSection');
+            if (!authSelect || !tokenSection || !certSection) return;
+
+            function syncVisibility() {
+                const isCert = authSelect.value === '@KsefAuthMode.XadesCertificate' || authSelect.value === '2';
+                tokenSection.style.opacity = isCert ? '0.65' : '1';
+                certSection.style.opacity = isCert ? '1' : '0.65';
+            }
+
+            authSelect.addEventListener('change', syncVisibility);
+            syncVisibility();
+        })();
+    </script>
+}

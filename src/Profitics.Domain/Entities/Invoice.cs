@@ -5,7 +5,8 @@ using Profitics.Domain.ValueObjects;
 namespace Profitics.Domain.Entities;
 
 /// <summary>
-/// Purchase invoice aggregate root supporting KSeF FA(2)/FA(3) metadata, payment lifecycle, and cost categorization.
+/// Purchase invoice or manual cost aggregate root supporting KSeF FA(2)/FA(3) metadata,
+/// manual expenses, payment lifecycle with payment method, and cost categorization.
 /// </summary>
 public sealed class Invoice : Entity<Guid>
 {
@@ -16,9 +17,9 @@ public sealed class Invoice : Entity<Guid>
     private Invoice(
         Guid id,
         KsefReferenceNumber? ksefNumber,
-        string xmlSha256Hash,
+        string? xmlSha256Hash,
         InvoiceNumber invoiceNumber,
-        Nip supplierNip,
+        Nip? supplierNip,
         string supplierName,
         Nip? buyerNip,
         DateOnly issueDate,
@@ -31,10 +32,13 @@ public sealed class Invoice : Entity<Guid>
         decimal paidAmount,
         DateTime? paidAtUtc,
         PaymentStatus paymentStatus,
+        PaymentMethod? paymentMethod,
         int categoryId,
         CategorizationSource categorizationSource,
         IngestionSource ingestionSource,
-        string rawXmlBlobPath,
+        string? rawXmlBlobPath,
+        string? attachmentBlobPath,
+        string? attachmentFileName,
         DateTime importedAtUtc)
     {
         Id = id;
@@ -55,21 +59,24 @@ public sealed class Invoice : Entity<Guid>
         PaidAmount = paidAmount;
         PaidAtUtc = paidAtUtc;
         PaymentStatus = paymentStatus;
+        PaymentMethod = paymentMethod;
         CategoryId = categoryId;
         CategorizationSource = categorizationSource;
         IngestionSource = ingestionSource;
         RawXmlBlobPath = rawXmlBlobPath;
+        AttachmentBlobPath = attachmentBlobPath;
+        AttachmentFileName = attachmentFileName;
         ImportedAtUtc = importedAtUtc;
         UpdatedAtUtc = importedAtUtc;
     }
 
     public KsefReferenceNumber? KsefNumber { get; private set; }
 
-    public string XmlSha256Hash { get; private set; } = string.Empty;
+    public string? XmlSha256Hash { get; private set; }
 
     public InvoiceNumber InvoiceNumber { get; private set; } = default!;
 
-    public Nip SupplierNip { get; private set; } = default!;
+    public Nip? SupplierNip { get; private set; }
 
     public string SupplierName { get; private set; } = string.Empty;
 
@@ -97,6 +104,8 @@ public sealed class Invoice : Entity<Guid>
 
     public PaymentStatus PaymentStatus { get; private set; }
 
+    public PaymentMethod? PaymentMethod { get; private set; }
+
     public int CategoryId { get; private set; }
 
     public CostCategory? Category { get; private set; }
@@ -105,7 +114,11 @@ public sealed class Invoice : Entity<Guid>
 
     public IngestionSource IngestionSource { get; private set; }
 
-    public string RawXmlBlobPath { get; private set; } = string.Empty;
+    public string? RawXmlBlobPath { get; private set; }
+
+    public string? AttachmentBlobPath { get; private set; }
+
+    public string? AttachmentFileName { get; private set; }
 
     public DateTime ImportedAtUtc { get; private set; }
 
@@ -203,12 +216,7 @@ public sealed class Invoice : Entity<Guid>
             return grossResult.Error;
         }
 
-        var normalizedSupplier = supplierName.Trim();
-        if (normalizedSupplier.Length > 256)
-        {
-            normalizedSupplier = normalizedSupplier[..256];
-        }
-
+        var normalizedSupplier = NormalizeText(supplierName, 256);
         var initialPaidAmount = isInitiallyPaid ? grossResult.Value.Amount : 0.00m;
         DateTime? initialPaidAt = isInitiallyPaid ? utcNow : null;
         var initialStatus = ComputePaymentStatus(initialPaidAmount, grossResult.Value.Amount, dueDate, todayLocalDate);
@@ -231,10 +239,121 @@ public sealed class Invoice : Entity<Guid>
             initialPaidAmount,
             initialPaidAt,
             initialStatus,
+            isInitiallyPaid ? Enums.PaymentMethod.Other : null,
             CostCategory.UnassignedId,
             CategorizationSource.FallbackUnassigned,
             ingestionSource,
             rawXmlBlobPath.Trim(),
+            null,
+            null,
+            utcNow);
+    }
+
+    public static Result<Invoice> CreateManualExpense(
+        string? rawInvoiceNumber,
+        string? rawSupplierNip,
+        string? supplierName,
+        DateOnly issueDate,
+        DateOnly dueDate,
+        string? currency,
+        decimal totalNet,
+        decimal totalGross,
+        int categoryId,
+        bool isPaid,
+        PaymentMethod? paymentMethod,
+        string? attachmentBlobPath,
+        string? attachmentFileName,
+        DateTime utcNow,
+        DateOnly todayLocalDate)
+    {
+        if (string.IsNullOrWhiteSpace(supplierName))
+        {
+            return new Error("Invoice.EmptySupplierName", "Contractor / supplier name is required.", ErrorType.Validation);
+        }
+
+        if (categoryId <= 0)
+        {
+            return new Error("Invoice.InvalidCategory", "Cost category must be valid.", ErrorType.Validation);
+        }
+
+        var invoiceNumberResult = InvoiceNumber.Create(rawInvoiceNumber);
+        if (invoiceNumberResult.IsFailure)
+        {
+            return invoiceNumberResult.Error;
+        }
+
+        Nip? supplierNip = null;
+        if (!string.IsNullOrWhiteSpace(rawSupplierNip))
+        {
+            var nipResult = Nip.Create(rawSupplierNip);
+            if (nipResult.IsFailure)
+            {
+                return nipResult.Error;
+            }
+
+            supplierNip = nipResult.Value;
+        }
+
+        if (totalNet < 0m || totalGross < 0m || totalGross < totalNet)
+        {
+            return new Error(
+                "Invoice.InvalidAmounts",
+                "Amounts must be non-negative and gross amount cannot be less than net amount.",
+                ErrorType.Validation);
+        }
+
+        var netResult = Money.Create(totalNet, currency);
+        if (netResult.IsFailure)
+        {
+            return netResult.Error;
+        }
+
+        var grossResult = Money.Create(totalGross, currency);
+        if (grossResult.IsFailure)
+        {
+            return grossResult.Error;
+        }
+
+        var vatResult = Money.Create(grossResult.Value.Amount - netResult.Value.Amount, currency);
+        if (vatResult.IsFailure)
+        {
+            return vatResult.Error;
+        }
+
+        var normalizedSupplier = NormalizeText(supplierName, 256);
+        var sanitizedAttachmentFileName = string.IsNullOrWhiteSpace(attachmentFileName)
+            ? null
+            : NormalizeText(Path.GetFileName(attachmentFileName.Trim()), 260);
+
+        var paidAmount = isPaid ? grossResult.Value.Amount : 0.00m;
+        DateTime? paidAtUtc = isPaid ? utcNow : null;
+        var status = ComputePaymentStatus(paidAmount, grossResult.Value.Amount, dueDate, todayLocalDate);
+
+        return new Invoice(
+            Guid.NewGuid(),
+            null,
+            null,
+            invoiceNumberResult.Value,
+            supplierNip,
+            normalizedSupplier,
+            null,
+            issueDate,
+            issueDate,
+            dueDate,
+            isDueDateEstimated: false,
+            netResult.Value,
+            vatResult.Value,
+            grossResult.Value,
+            paidAmount,
+            paidAtUtc,
+            status,
+            paymentMethod,
+            categoryId,
+            CategorizationSource.ManualOverride,
+            IngestionSource.ManualExpense,
+            null,
+            string.IsNullOrWhiteSpace(attachmentBlobPath) ? null : attachmentBlobPath.Trim(),
+            sanitizedAttachmentFileName,
             utcNow);
     }
 
@@ -282,10 +401,16 @@ public sealed class Invoice : Entity<Guid>
         UpdatedAtUtc = utcNow;
     }
 
-    public Result MarkAsPaid(DateTime utcNow)
+    public Result MarkAsPaid(DateTime utcNow, PaymentMethod? paymentMethod = null)
     {
+        if (paymentMethod.HasValue)
+        {
+            PaymentMethod = paymentMethod.Value;
+        }
+
         if (PaymentStatus == PaymentStatus.Paid && PaidAmount >= TotalGross)
         {
+            UpdatedAtUtc = utcNow;
             return Result.Success();
         }
 
@@ -296,7 +421,7 @@ public sealed class Invoice : Entity<Guid>
         return Result.Success();
     }
 
-    public Result RecordPartialPayment(decimal amount, DateTime utcNow, DateOnly todayLocalDate)
+    public Result RecordPartialPayment(decimal amount, DateTime utcNow, DateOnly todayLocalDate, PaymentMethod? paymentMethod = null)
     {
         var roundedAmount = decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
         if (roundedAmount <= 0.00m)
@@ -314,6 +439,11 @@ public sealed class Invoice : Entity<Guid>
         }
 
         PaidAmount = updatedPaid;
+        if (paymentMethod.HasValue)
+        {
+            PaymentMethod = paymentMethod.Value;
+        }
+
         if (PaidAmount >= TotalGross)
         {
             PaidAtUtc ??= utcNow;
@@ -354,5 +484,11 @@ public sealed class Invoice : Entity<Guid>
         }
 
         return paidAmount > 0.00m ? PaymentStatus.PartiallyPaid : PaymentStatus.Unpaid;
+    }
+
+    private static string NormalizeText(string raw, int maxLength)
+    {
+        var trimmed = raw.Trim();
+        return trimmed.Length > maxLength ? trimmed[..maxLength] : trimmed;
     }
 }

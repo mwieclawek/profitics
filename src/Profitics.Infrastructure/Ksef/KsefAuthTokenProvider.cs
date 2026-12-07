@@ -1,18 +1,20 @@
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using System.Text.Json;
-using Profitics.Application.Common.Errors;
-using Profitics.Domain.Common;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Profitics.Application.Common.Errors;
+using Profitics.Application.Common.Interfaces;
+using Profitics.Domain.Common;
+using Profitics.Domain.Entities;
+using Profitics.Domain.Enums;
 
 namespace Profitics.Infrastructure.Ksef;
 
 /// <summary>
-/// Manages KSeF API 2.0 challenge-response XAdES authentication and in-memory JWT token caching/refresh.
+/// Manages KSeF API 2.0 challenge-response authentication (XAdES or token) and in-memory JWT token caching/refresh.
 /// </summary>
 public sealed class KsefAuthTokenProvider : IDisposable
 {
@@ -25,12 +27,16 @@ public sealed class KsefAuthTokenProvider : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<KsefAuthTokenProvider> _logger;
     private readonly X509Certificate2? _certificateOverride;
+    private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly IBlobStorageService? _blobStorageService;
+    private readonly ISecretProtector? _secretProtector;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
 
     private string? _accessToken;
     private DateTime _accessTokenExpiresAtUtc;
     private string? _refreshToken;
     private DateTime _refreshTokenExpiresAtUtc;
+    private string? _cachedConfigFingerprint;
 
     [ActivatorUtilitiesConstructor]
     public KsefAuthTokenProvider(
@@ -38,9 +44,15 @@ public sealed class KsefAuthTokenProvider : IDisposable
         KsefXadesSigner signer,
         IOptions<KsefOptions> options,
         TimeProvider timeProvider,
-        ILogger<KsefAuthTokenProvider> logger)
+        ILogger<KsefAuthTokenProvider> logger,
+        IServiceScopeFactory? scopeFactory = null,
+        IBlobStorageService? blobStorageService = null,
+        ISecretProtector? secretProtector = null)
         : this(httpClientFactory.CreateClient(HttpClientName), signer, options, timeProvider, logger, null)
     {
+        _scopeFactory = scopeFactory;
+        _blobStorageService = blobStorageService;
+        _secretProtector = secretProtector;
     }
 
     public KsefAuthTokenProvider(
@@ -64,27 +76,31 @@ public sealed class KsefAuthTokenProvider : IDisposable
     /// </summary>
     public async Task<Result<string>> GetAccessTokenAsync(CancellationToken cancellationToken = default)
     {
-        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-        if (!string.IsNullOrWhiteSpace(_accessToken)
-            && utcNow < _accessTokenExpiresAtUtc - RefreshLeeway)
-        {
-            return Result.Success(_accessToken);
-        }
+        var dbConfig = await TryLoadActiveDbConfigAsync(cancellationToken);
+        var configFingerprint = BuildConfigFingerprint(dbConfig);
 
         await _tokenLock.WaitAsync(cancellationToken);
         try
         {
-            utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+            if (!string.Equals(configFingerprint, _cachedConfigFingerprint, StringComparison.Ordinal))
+            {
+                ClearCachedTokens();
+                _cachedConfigFingerprint = configFingerprint;
+            }
+
+            var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
             if (!string.IsNullOrWhiteSpace(_accessToken)
                 && utcNow < _accessTokenExpiresAtUtc - RefreshLeeway)
             {
                 return Result.Success(_accessToken);
             }
 
+            var baseUri = ResolveBaseUri(dbConfig);
+
             if (!string.IsNullOrWhiteSpace(_refreshToken)
                 && utcNow < _refreshTokenExpiresAtUtc - RefreshLeeway)
             {
-                var refreshResult = await TryRefreshTokenAsync(_refreshToken, utcNow, cancellationToken);
+                var refreshResult = await TryRefreshTokenAsync(baseUri, _refreshToken, utcNow, cancellationToken);
                 if (refreshResult.IsSuccess)
                 {
                     return refreshResult;
@@ -94,7 +110,7 @@ public sealed class KsefAuthTokenProvider : IDisposable
             }
 
             ClearCachedTokens();
-            return await AuthenticateWithChallengeAsync(utcNow, cancellationToken);
+            return await AuthenticateWithChallengeAsync(dbConfig, baseUri, utcNow, cancellationToken);
         }
         finally
         {
@@ -102,14 +118,56 @@ public sealed class KsefAuthTokenProvider : IDisposable
         }
     }
 
+    private async Task<KsefConfiguration?> TryLoadActiveDbConfigAsync(CancellationToken cancellationToken)
+    {
+        if (_scopeFactory is null || _certificateOverride is not null)
+        {
+            return null;
+        }
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var configRepository = scope.ServiceProvider.GetService<IKsefConfigurationRepository>();
+        if (configRepository is null)
+        {
+            return null;
+        }
+
+        var config = await configRepository.GetAsync(cancellationToken);
+        return config is not null && (config.ConnectionStatus != KsefConnectionStatus.NotConfigured || config.HasStoredCredentials())
+            ? config
+            : null;
+    }
+
+    private Uri ResolveBaseUri(KsefConfiguration? dbConfig)
+    {
+        if (dbConfig is not null)
+        {
+            return KsefAuthProtocolHelper.NormalizeBaseUri(dbConfig.GetBaseUrl());
+        }
+
+        if (_httpClient.BaseAddress is not null)
+        {
+            return _httpClient.BaseAddress;
+        }
+
+        return KsefAuthProtocolHelper.NormalizeBaseUri(_options.BaseUrl);
+    }
+
+    private static string? BuildConfigFingerprint(KsefConfiguration? config) =>
+        config is null
+            ? null
+            : $"{config.Environment}|{config.CompanyNip.Value}|{config.AuthMode}|{config.UpdatedAtUtc:O}";
+
     private async Task<Result<string>> TryRefreshTokenAsync(
+        Uri baseUri,
         string refreshToken,
         DateTime utcNow,
         CancellationToken cancellationToken)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "auth/token/refresh");
+            var refreshUri = new Uri(baseUri, "auth/token/refresh");
+            using var request = new HttpRequestMessage(HttpMethod.Post, refreshUri);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", refreshToken);
 
             using var response = await _httpClient.SendAsync(request, cancellationToken);
@@ -132,9 +190,16 @@ public sealed class KsefAuthTokenProvider : IDisposable
     }
 
     private async Task<Result<string>> AuthenticateWithChallengeAsync(
+        KsefConfiguration? dbConfig,
+        Uri baseUri,
         DateTime utcNow,
         CancellationToken cancellationToken)
     {
+        if (dbConfig is not null)
+        {
+            return await AuthenticateWithDbConfigAsync(dbConfig, baseUri, utcNow, cancellationToken);
+        }
+
         if (string.IsNullOrWhiteSpace(_options.ContextNip))
         {
             return DomainErrors.KsefApi.SyncFailed("Ksef:ContextNip must be configured for HTTP authentication.");
@@ -156,68 +221,42 @@ public sealed class KsefAuthTokenProvider : IDisposable
 
         try
         {
-            // Step 1: Request challenge from POST /auth/challenge
-            var challengePayload = new
+            var challengeResult = await KsefAuthProtocolHelper.RequestChallengeAsync(
+                _httpClient,
+                baseUri,
+                _options.ContextNip,
+                utcNow,
+                cancellationToken);
+            if (challengeResult.IsFailure)
             {
-                contextIdentifier = new
-                {
-                    type = "Nip",
-                    value = _options.ContextNip.Trim()
-                }
-            };
-
-            using var challengeResponse = await _httpClient.PostAsJsonAsync("auth/challenge", challengePayload, cancellationToken);
-            if (!challengeResponse.IsSuccessStatusCode)
-            {
-                return DomainErrors.KsefApi.SyncFailed(
-                    $"KSeF /auth/challenge failed with HTTP {(int)challengeResponse.StatusCode} ({challengeResponse.ReasonPhrase}).");
+                return challengeResult.Error;
             }
 
-            var challengeJson = await challengeResponse.Content.ReadAsStringAsync(cancellationToken);
-            var challenge = ExtractJsonStringProperty(challengeJson, "challenge");
-            if (string.IsNullOrWhiteSpace(challenge))
+            var xadesResult = await KsefAuthProtocolHelper.SubmitXadesSignatureAsync(
+                _httpClient,
+                baseUri,
+                _signer,
+                challengeResult.Value.Challenge,
+                _options.ContextNip,
+                certificate,
+                cancellationToken);
+            if (xadesResult.IsFailure)
             {
-                return DomainErrors.KsefApi.SyncFailed("KSeF /auth/challenge response did not contain a 'challenge' value.");
+                return xadesResult.Error;
             }
 
-            // Step 2: Build and sign AuthTokenRequest XML with XAdES RSA-SHA256
-            var unsignedXml = _signer.BuildAuthTokenRequestXml(challenge, _options.ContextNip);
-            var signedResult = _signer.SignXml(unsignedXml, certificate);
-            if (signedResult.IsFailure)
+            var redeemResult = await KsefAuthProtocolHelper.RedeemIfNeededAsync(
+                _httpClient,
+                baseUri,
+                xadesResult.Value,
+                utcNow,
+                cancellationToken);
+            if (redeemResult.IsFailure)
             {
-                return signedResult.Error;
+                return redeemResult.Error;
             }
 
-            // Step 3: Submit signed XML to POST /auth/xades-signature
-            using var signatureContent = new StringContent(signedResult.Value, Encoding.UTF8, "application/xml");
-            using var authResponse = await _httpClient.PostAsync("auth/xades-signature", signatureContent, cancellationToken);
-            if (!authResponse.IsSuccessStatusCode)
-            {
-                return DomainErrors.KsefApi.SyncFailed(
-                    $"KSeF /auth/xades-signature failed with HTTP {(int)authResponse.StatusCode} ({authResponse.ReasonPhrase}).");
-            }
-
-            var authJson = await authResponse.Content.ReadAsStringAsync(cancellationToken);
-
-            // Step 4: Redeem if KSeF returns an intermediate authenticationToken instead of direct accessToken
-            using var doc = JsonDocument.Parse(authJson);
-            if (!TryFindPropertyIgnoreCase(doc.RootElement, "accessToken", out _)
-                && TryExtractTokenPair(doc.RootElement, "authenticationToken", utcNow, TimeSpan.FromMinutes(5), out var authToken, out _))
-            {
-                using var redeemRequest = new HttpRequestMessage(HttpMethod.Post, "auth/token/redeem");
-                redeemRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authToken);
-
-                using var redeemResponse = await _httpClient.SendAsync(redeemRequest, cancellationToken);
-                if (!redeemResponse.IsSuccessStatusCode)
-                {
-                    return DomainErrors.KsefApi.SyncFailed(
-                        $"KSeF /auth/token/redeem failed with HTTP {(int)redeemResponse.StatusCode}.");
-                }
-
-                authJson = await redeemResponse.Content.ReadAsStringAsync(cancellationToken);
-            }
-
-            return ApplyTokenResponse(authJson, utcNow, fallbackRefreshToken: null);
+            return ApplyTokenResponse(redeemResult.Value, utcNow, fallbackRefreshToken: null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -233,6 +272,122 @@ public sealed class KsefAuthTokenProvider : IDisposable
         }
     }
 
+    private async Task<Result<string>> AuthenticateWithDbConfigAsync(
+        KsefConfiguration dbConfig,
+        Uri baseUri,
+        DateTime utcNow,
+        CancellationToken cancellationToken)
+    {
+        if (_secretProtector is null)
+        {
+            return DomainErrors.KsefApi.SyncFailed("Secret protector is not configured for KSeF authentication.");
+        }
+
+        try
+        {
+            var challengeResult = await KsefAuthProtocolHelper.RequestChallengeAsync(
+                _httpClient,
+                baseUri,
+                dbConfig.CompanyNip.Value,
+                utcNow,
+                cancellationToken);
+            if (challengeResult.IsFailure)
+            {
+                return challengeResult.Error;
+            }
+
+            string authJson;
+            if (dbConfig.AuthMode == KsefAuthMode.XadesCertificate)
+            {
+                if (_blobStorageService is null)
+                {
+                    return DomainErrors.KsefApi.SyncFailed("Blob storage service is not configured for KSeF certificate loading.");
+                }
+
+                var certResult = await KsefAuthProtocolHelper.LoadCertificateFromBlobAsync(
+                    dbConfig,
+                    _blobStorageService,
+                    _secretProtector,
+                    cancellationToken);
+                if (certResult.IsFailure)
+                {
+                    return certResult.Error;
+                }
+
+                using var cert = certResult.Value;
+                var xadesResult = await KsefAuthProtocolHelper.SubmitXadesSignatureAsync(
+                    _httpClient,
+                    baseUri,
+                    _signer,
+                    challengeResult.Value.Challenge,
+                    dbConfig.CompanyNip.Value,
+                    cert,
+                    cancellationToken);
+                if (xadesResult.IsFailure)
+                {
+                    return xadesResult.Error;
+                }
+
+                authJson = xadesResult.Value;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(dbConfig.EncryptedToken))
+                {
+                    return DomainErrors.KsefConfig.MissingToken;
+                }
+
+                string plaintextToken;
+                try
+                {
+                    plaintextToken = _secretProtector.Unprotect(dbConfig.EncryptedToken);
+                }
+                catch (CryptographicException)
+                {
+                    return DomainErrors.KsefApi.SyncFailed("Unable to decrypt stored KSeF authorization token.");
+                }
+
+                var tokenAuthResult = await KsefAuthProtocolHelper.SubmitKsefTokenAuthAsync(
+                    _httpClient,
+                    baseUri,
+                    challengeResult.Value.Challenge,
+                    challengeResult.Value.TimestampMs,
+                    dbConfig.CompanyNip.Value,
+                    plaintextToken,
+                    allowChallengeOnlyWhenTokenEndpointMissing: false,
+                    cancellationToken);
+
+                if (tokenAuthResult.IsFailure)
+                {
+                    return tokenAuthResult.Error;
+                }
+
+                authJson = tokenAuthResult.Value;
+            }
+
+            var redeemResult = await KsefAuthProtocolHelper.RedeemIfNeededAsync(
+                _httpClient,
+                baseUri,
+                authJson,
+                utcNow,
+                cancellationToken);
+            if (redeemResult.IsFailure)
+            {
+                return redeemResult.Error;
+            }
+
+            return ApplyTokenResponse(redeemResult.Value, utcNow, fallbackRefreshToken: null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return DomainErrors.KsefApi.SyncFailed($"KSeF authentication failed: {ex.Message}");
+        }
+    }
+
     private Result<string> ApplyTokenResponse(string json, DateTime utcNow, string? fallbackRefreshToken)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -243,13 +398,13 @@ public sealed class KsefAuthTokenProvider : IDisposable
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
 
-        if (!TryExtractTokenPair(root, "accessToken", utcNow, TimeSpan.FromMinutes(15), out var accessToken, out var accessExpiry)
+        if (!KsefAuthProtocolHelper.TryExtractTokenPair(root, "accessToken", utcNow, TimeSpan.FromMinutes(15), out var accessToken, out var accessExpiry)
             || string.IsNullOrWhiteSpace(accessToken))
         {
             return DomainErrors.KsefApi.SyncFailed("KSeF authentication response did not include an accessToken.");
         }
 
-        if (!TryExtractTokenPair(root, "refreshToken", utcNow, TimeSpan.FromDays(7), out var refreshToken, out var refreshExpiry)
+        if (!KsefAuthProtocolHelper.TryExtractTokenPair(root, "refreshToken", utcNow, TimeSpan.FromDays(7), out var refreshToken, out var refreshExpiry)
             || string.IsNullOrWhiteSpace(refreshToken))
         {
             refreshToken = fallbackRefreshToken;
@@ -264,137 +419,6 @@ public sealed class KsefAuthTokenProvider : IDisposable
         _refreshTokenExpiresAtUtc = refreshExpiry;
 
         return Result.Success(_accessToken);
-    }
-
-    private static bool TryExtractTokenPair(
-        JsonElement root,
-        string propertyName,
-        DateTime utcNow,
-        TimeSpan defaultLifetime,
-        out string? token,
-        out DateTime expiresAtUtc)
-    {
-        token = null;
-        expiresAtUtc = utcNow.Add(defaultLifetime);
-
-        if (!TryFindPropertyIgnoreCase(root, propertyName, out var element))
-        {
-            return false;
-        }
-
-        if (element.ValueKind == JsonValueKind.String)
-        {
-            token = element.GetString();
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                if (TryFindPropertyIgnoreCase(root, $"{propertyName}ValidUntil", out var validUntilEl)
-                    && validUntilEl.TryGetDateTime(out var validUntil))
-                {
-                    expiresAtUtc = DateTime.SpecifyKind(validUntil.ToUniversalTime(), DateTimeKind.Utc);
-                }
-                else if (TryFindPropertyIgnoreCase(root, "expiresIn", out var expiresInEl)
-                    && expiresInEl.TryGetInt32(out var expiresInSeconds)
-                    && expiresInSeconds > 0)
-                {
-                    expiresAtUtc = utcNow.AddSeconds(expiresInSeconds);
-                }
-                else if (TryExtractJwtExpiryUtc(token, out var jwtExpiry))
-                {
-                    expiresAtUtc = jwtExpiry;
-                }
-            }
-
-            return !string.IsNullOrWhiteSpace(token);
-        }
-
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            if (TryFindPropertyIgnoreCase(element, "token", out var tokenEl))
-            {
-                token = tokenEl.GetString();
-            }
-
-            if (TryFindPropertyIgnoreCase(element, "validUntil", out var validUntilEl)
-                && validUntilEl.TryGetDateTime(out var validUntil))
-            {
-                expiresAtUtc = DateTime.SpecifyKind(validUntil.ToUniversalTime(), DateTimeKind.Utc);
-            }
-            else if (!string.IsNullOrWhiteSpace(token) && TryExtractJwtExpiryUtc(token, out var jwtExpiry))
-            {
-                expiresAtUtc = jwtExpiry;
-            }
-
-            return !string.IsNullOrWhiteSpace(token);
-        }
-
-        return false;
-    }
-
-    private static bool TryExtractJwtExpiryUtc(string jwt, out DateTime expiryUtc)
-    {
-        expiryUtc = default;
-        var parts = jwt.Split('.');
-        if (parts.Length < 2)
-        {
-            return false;
-        }
-
-        try
-        {
-            var payload = parts[1].Replace('-', '+').Replace('_', '/');
-            var padding = payload.Length % 4;
-            if (padding > 0)
-            {
-                payload = payload.PadRight(payload.Length + (4 - padding), '=');
-            }
-
-            var bytes = Convert.FromBase64String(payload);
-            using var doc = JsonDocument.Parse(bytes);
-            if (TryFindPropertyIgnoreCase(doc.RootElement, "exp", out var expEl)
-                && expEl.TryGetInt64(out var unixSeconds))
-            {
-                expiryUtc = DateTimeOffset.FromUnixTimeSeconds(unixSeconds).UtcDateTime;
-                return true;
-            }
-        }
-        catch
-        {
-            // Non-JWT opaque token string; caller keeps default lifetime.
-        }
-
-        return false;
-    }
-
-    private static string? ExtractJsonStringProperty(string json, string propertyName)
-    {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return null;
-        }
-
-        using var document = JsonDocument.Parse(json);
-        return TryFindPropertyIgnoreCase(document.RootElement, propertyName, out var prop)
-            && prop.ValueKind == JsonValueKind.String
-            ? prop.GetString()
-            : null;
-    }
-
-    private static bool TryFindPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var prop in element.EnumerateObject())
-            {
-                if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = prop.Value;
-                    return true;
-                }
-            }
-        }
-
-        value = default;
-        return false;
     }
 
     private void ClearCachedTokens()

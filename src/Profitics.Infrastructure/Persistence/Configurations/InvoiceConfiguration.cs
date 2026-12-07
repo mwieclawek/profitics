@@ -25,7 +25,7 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
             .HasMaxLength(64)
             .IsFixedLength()
             .IsUnicode(false)
-            .IsRequired();
+            .IsRequired(false);
 
         builder.Property(x => x.InvoiceNumber)
             .HasConversion(
@@ -36,12 +36,12 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
 
         builder.Property(x => x.SupplierNip)
             .HasConversion(
-                v => v.Value,
-                v => Nip.FromTrusted(v))
+                v => v == null ? null : v.Value,
+                v => v == null ? null : Nip.FromTrusted(v))
             .HasMaxLength(10)
             .IsFixedLength()
             .IsUnicode(false)
-            .IsRequired();
+            .IsRequired(false);
 
         builder.Property(x => x.SupplierName)
             .HasMaxLength(256)
@@ -74,12 +74,21 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
         builder.Property(x => x.PaidAtUtc).HasPrecision(3).IsRequired(false);
 
         builder.Property(x => x.PaymentStatus).HasConversion<int>().IsRequired();
+        builder.Property(x => x.PaymentMethod).HasConversion<int>().IsRequired(false);
         builder.Property(x => x.CategorizationSource).HasConversion<int>().IsRequired();
         builder.Property(x => x.IngestionSource).HasConversion<int>().IsRequired();
 
         builder.Property(x => x.RawXmlBlobPath)
             .HasMaxLength(500)
-            .IsRequired();
+            .IsRequired(false);
+
+        builder.Property(x => x.AttachmentBlobPath)
+            .HasMaxLength(500)
+            .IsRequired(false);
+
+        builder.Property(x => x.AttachmentFileName)
+            .HasMaxLength(260)
+            .IsRequired(false);
 
         builder.Property(x => x.ImportedAtUtc).HasPrecision(3).IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasPrecision(3).IsRequired();
@@ -99,6 +108,7 @@ public sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
 
         builder.HasIndex(x => x.XmlSha256Hash)
             .IsUnique()
+            .HasFilter("[XmlSha256Hash] IS NOT NULL")
             .HasDatabaseName("UX_Invoices_XmlSha256Hash");
 
         builder.HasIndex(x => x.KsefNumber)

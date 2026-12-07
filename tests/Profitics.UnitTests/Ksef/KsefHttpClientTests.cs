@@ -345,6 +345,243 @@ public sealed class KsefHttpClientTests
         result.Value.Should().BeEmpty();
     }
 
+    [Fact]
+    [Trait("Requirement", "REQ-KSEF-SYNC-02")]
+    [Trait("Requirement", "REQ-KSEF-SYNC-05")]
+    public async Task QueryInvoiceMetadataAsync_PaginatesAllPagesAndUsesInvoicingSubject2WithoutDownloadingXml()
+    {
+        // UT-SYNC-02
+        using var rsa = RSA.Create(2048);
+        using var certificate = new CertificateRequest("CN=Profitics Pagination Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+
+        var nowUtc = new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(nowUtc);
+        var requestedPaths = new List<string>();
+        var xmlDownloadCalls = 0;
+
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            var pathAndQuery = request.RequestUri!.PathAndQuery;
+            requestedPaths.Add(pathAndQuery);
+
+            if (pathAndQuery.EndsWith("/auth/challenge", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new { challenge = "CH-PAGE" }));
+            }
+
+            if (pathAndQuery.EndsWith("/auth/xades-signature", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+                {
+                    accessToken = new { token = "jwt-page", validUntil = nowUtc.AddMinutes(15).UtcDateTime }
+                }));
+            }
+
+            if (pathAndQuery.Contains("/invoices/query/metadata", StringComparison.Ordinal))
+            {
+                if (pathAndQuery.Contains("pageOffset=1", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+                    {
+                        hasMore = true,
+                        invoices = new[] { new { ksefNumber = "9990000014-20261015-0002-01", permanentStorageDate = "2026-10-15T11:10:00Z" } }
+                    }));
+                }
+
+                if (pathAndQuery.Contains("pageOffset=2", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+                    {
+                        hasMore = false,
+                        invoices = new[] { new { ksefNumber = "9990000014-20261015-0003-01", invoicingDate = "2026-10-15T11:20:00Z" } }
+                    }));
+                }
+
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+                {
+                    hasMore = true,
+                    invoices = new[] { new { ksefNumber = "9990000014-20261015-0001-01", invoicingDate = "2026-10-15T11:00:00Z" } }
+                }));
+            }
+
+            if (pathAndQuery.Contains("/invoices/ksef/", StringComparison.Ordinal))
+            {
+                xmlDownloadCalls++;
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://api-test.ksef.mf.gov.pl/api/v2/") };
+        using var tokenProvider = new KsefAuthTokenProvider(
+            httpClient,
+            new KsefXadesSigner(),
+            Options.Create(new KsefOptions { ContextNip = "9990000089" }),
+            timeProvider,
+            NullLogger<KsefAuthTokenProvider>.Instance,
+            certificate);
+
+        var sut = new KsefHttpClient(httpClient, tokenProvider, NullLogger<KsefHttpClient>.Instance);
+        var result = await sut.QueryInvoiceMetadataAsync(nowUtc.AddDays(-1).UtcDateTime, nowUtc.UtcDateTime);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().HaveCount(3);
+        result.Value.Select(x => x.KsefNumber).Should().ContainInOrder(
+            "9990000014-20261015-0001-01",
+            "9990000014-20261015-0002-01",
+            "9990000014-20261015-0003-01");
+        xmlDownloadCalls.Should().Be(0);
+        requestedPaths.Should().Contain(p => p.Contains("pageOffset=1&pageSize=100", StringComparison.Ordinal));
+        requestedPaths.Should().Contain(p => p.Contains("pageOffset=2&pageSize=100", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Requirement", "REQ-KSEF-SYNC-08")]
+    public async Task QueryAndDownload_OnHttp429WithRetryAfter_HonorsDelayAndRetries()
+    {
+        // UT-SYNC-03
+        using var rsa = RSA.Create(2048);
+        using var certificate = new CertificateRequest("CN=Profitics 429 Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+
+        var nowUtc = new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(nowUtc);
+        var downloadAttempts = 0;
+
+        var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/auth/challenge", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new { challenge = "CH-429" }));
+            }
+
+            if (path.EndsWith("/auth/xades-signature", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+                {
+                    accessToken = new { token = "jwt-429", validUntil = nowUtc.AddMinutes(15).UtcDateTime }
+                }));
+            }
+
+            if (path.Contains("/invoices/ksef/", StringComparison.Ordinal))
+            {
+                downloadAttempts++;
+                if (downloadAttempts == 1)
+                {
+                    var resp429 = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                    resp429.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMilliseconds(150));
+                    return Task.FromResult(resp429);
+                }
+
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(SampleInvoiceXml, Encoding.UTF8, "application/xml")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        var services = new ServiceCollection();
+        services.AddHttpClient("Ksef429Test", client =>
+        {
+            client.BaseAddress = new Uri("https://api-test.ksef.mf.gov.pl/api/v2/");
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => handler)
+        .AddStandardResilienceHandler(Profitics.Infrastructure.KsefStorageModuleExtensions.ConfigureKsefResilience);
+
+        using var sp = services.BuildServiceProvider();
+        var resilienceClient = sp.GetRequiredService<IHttpClientFactory>().CreateClient("Ksef429Test");
+
+        using var tokenProvider = new KsefAuthTokenProvider(
+            resilienceClient,
+            new KsefXadesSigner(),
+            Options.Create(new KsefOptions { ContextNip = "9990000089" }),
+            timeProvider,
+            NullLogger<KsefAuthTokenProvider>.Instance,
+            certificate);
+
+        var sut = new KsefHttpClient(resilienceClient, tokenProvider, NullLogger<KsefHttpClient>.Instance);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await sut.DownloadInvoiceXmlAsync("9990000014-20261015-0001-01");
+        sw.Stop();
+
+        result.IsSuccess.Should().BeTrue();
+        downloadAttempts.Should().Be(2);
+        sw.ElapsedMilliseconds.Should().BeGreaterOrEqualTo(120);
+    }
+
+    [Fact]
+    [Trait("Requirement", "REQ-KSEF-SYNC-03")]
+    [Trait("Requirement", "REQ-KSEF-SYNC-09")]
+    public async Task DynamicKsefClient_WithStoredTokenOrCertInErrorStatus_NeverFallsBackToLocalClient()
+    {
+        var utcNow = new DateTime(2026, 10, 15, 12, 0, 0, DateTimeKind.Utc);
+
+        // Token config starts in ConnectionStatus.Error before TestConnection is clicked
+        var tokenConfig = KsefConfiguration.Create(
+            "9990000089",
+            KsefEnvironment.Test,
+            KsefAuthMode.Token,
+            "encrypted-token",
+            "1234",
+            null,
+            null,
+            autoSyncEnabled: true,
+            syncIntervalMinutes: 15,
+            utcNow).Value;
+        tokenConfig.ConnectionStatus.Should().Be(KsefConnectionStatus.Error);
+
+        var configRepo = Substitute.For<IKsefConfigurationRepository>();
+        configRepo.GetAsync(Arg.Any<CancellationToken>()).Returns(tokenConfig);
+
+        // Stub HTTP client returning 401 Unauthorized to prove KsefHttpClient (not LocalKsefClient) is invoked
+        var authFailHandler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)));
+        using var httpClient = new HttpClient(authFailHandler) { BaseAddress = new Uri("https://api-test.ksef.mf.gov.pl/api/v2/") };
+        var secretProtector = Substitute.For<ISecretProtector>();
+        secretProtector.Unprotect("encrypted-token").Returns("plain-token");
+
+        using var tokenProvider = new KsefAuthTokenProvider(
+            httpClient,
+            new KsefXadesSigner(),
+            Options.Create(new KsefOptions { Mode = "Local", ContextNip = "9990000089" }),
+            new FakeTimeProvider(utcNow),
+            NullLogger<KsefAuthTokenProvider>.Instance);
+
+        var ksefHttp = new KsefHttpClient(httpClient, tokenProvider, NullLogger<KsefHttpClient>.Instance);
+        var localKsef = new LocalKsefClient(NullLogger<LocalKsefClient>.Instance);
+        var sut = new DynamicKsefClient(
+            configRepo,
+            Options.Create(new KsefOptions { Mode = "Local" }),
+            ksefHttp,
+            localKsef);
+
+        var tokenResult = await sut.QueryInvoiceMetadataAsync(utcNow.AddDays(-1), utcNow);
+        tokenResult.IsFailure.Should().BeTrue("Token credentials in DB must route to KsefHttpClient even when Ksef:Mode=Local and ConnectionStatus=Error");
+        tokenResult.Error.Code.Should().Be("KsefApi.AuthenticationFailed");
+
+        // Verify XadesCertificate config in Error status also routes to KsefHttpClient
+        var certConfig = KsefConfiguration.Create(
+            "9990000089",
+            KsefEnvironment.Test,
+            KsefAuthMode.XadesCertificate,
+            null,
+            null,
+            "ksef-cert.p12",
+            "enc-pwd",
+            autoSyncEnabled: true,
+            syncIntervalMinutes: 15,
+            utcNow).Value;
+        configRepo.GetAsync(Arg.Any<CancellationToken>()).Returns(certConfig);
+
+        var certResult = await sut.QueryInvoiceMetadataAsync(utcNow.AddDays(-1), utcNow);
+        certResult.IsFailure.Should().BeTrue("XadesCertificate credentials in DB must route to KsefHttpClient even when ConnectionStatus=Error");
+    }
+
     private static HttpResponseMessage JsonResponse(HttpStatusCode statusCode, object payload) =>
         new(statusCode)
         {

@@ -1,16 +1,17 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
 using Profitics.Application.Common.Messaging;
 using Profitics.Application.Common.Models;
 using Profitics.Application.Common.Requests;
 using Profitics.Domain.Common;
 using Profitics.Domain.Enums;
+using Profitics.Web.Api;
 using Profitics.Web.Models;
-using Microsoft.AspNetCore.Mvc;
 
 namespace Profitics.Web.Controllers;
 
 /// <summary>
-/// Handles manual KSeF XML uploads, GoPOS sales CSV imports, and manual KSeF 2.0 sync triggers.
+/// Handles manual KSeF XML uploads, GoPOS sales CSV imports, and KSeF 2.0 backfill/polling triggers.
 /// </summary>
 public sealed class UploadsController : Controller
 {
@@ -20,25 +21,40 @@ public sealed class UploadsController : Controller
 
     private readonly IQueryHandler<GetKsefSyncLogsQuery, IReadOnlyList<KsefSyncLogDto>> _syncLogsHandler;
     private readonly IQueryHandler<GetSalesImportBatchesQuery, IReadOnlyList<SalesImportBatchDto>> _salesBatchesHandler;
+    private readonly IQueryHandler<GetKsefConfigurationQuery, KsefConfigurationDto> _ksefConfigHandler;
+    private readonly IQueryHandler<GetKsefSyncStatusQuery, KsefSyncStatusDto> _syncStatusHandler;
     private readonly ICommandHandler<UploadInvoiceXmlCommand, ImportInvoiceResultDto> _singleXmlHandler;
     private readonly ICommandHandler<UploadInvoiceBatchCommand, BatchImportInvoicesResultDto> _batchXmlHandler;
     private readonly ICommandHandler<ImportGoPosCsvCommand, ImportSalesResultDto> _csvImportHandler;
     private readonly ICommandHandler<SyncKsefInvoicesCommand, KsefSyncResultDto> _syncKsefHandler;
+    private readonly ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto> _startBackfillHandler;
+    private readonly ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto> _startIncrementalHandler;
+    private readonly TimeProvider _timeProvider;
 
     public UploadsController(
         IQueryHandler<GetKsefSyncLogsQuery, IReadOnlyList<KsefSyncLogDto>> syncLogsHandler,
         IQueryHandler<GetSalesImportBatchesQuery, IReadOnlyList<SalesImportBatchDto>> salesBatchesHandler,
+        IQueryHandler<GetKsefConfigurationQuery, KsefConfigurationDto> ksefConfigHandler,
+        IQueryHandler<GetKsefSyncStatusQuery, KsefSyncStatusDto> syncStatusHandler,
         ICommandHandler<UploadInvoiceXmlCommand, ImportInvoiceResultDto> singleXmlHandler,
         ICommandHandler<UploadInvoiceBatchCommand, BatchImportInvoicesResultDto> batchXmlHandler,
         ICommandHandler<ImportGoPosCsvCommand, ImportSalesResultDto> csvImportHandler,
-        ICommandHandler<SyncKsefInvoicesCommand, KsefSyncResultDto> syncKsefHandler)
+        ICommandHandler<SyncKsefInvoicesCommand, KsefSyncResultDto> syncKsefHandler,
+        ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto> startBackfillHandler,
+        ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto> startIncrementalHandler,
+        TimeProvider timeProvider)
     {
         _syncLogsHandler = syncLogsHandler;
         _salesBatchesHandler = salesBatchesHandler;
+        _ksefConfigHandler = ksefConfigHandler;
+        _syncStatusHandler = syncStatusHandler;
         _singleXmlHandler = singleXmlHandler;
         _batchXmlHandler = batchXmlHandler;
         _csvImportHandler = csvImportHandler;
         _syncKsefHandler = syncKsefHandler;
+        _startBackfillHandler = startBackfillHandler;
+        _startIncrementalHandler = startIncrementalHandler;
+        _timeProvider = timeProvider;
     }
 
     [HttpGet]
@@ -46,14 +62,34 @@ public sealed class UploadsController : Controller
     {
         var syncLogsResult = await _syncLogsHandler.HandleAsync(new GetKsefSyncLogsQuery(20), cancellationToken);
         var batchesResult = await _salesBatchesHandler.HandleAsync(new GetSalesImportBatchesQuery(20), cancellationToken);
+        var ksefConfigResult = await _ksefConfigHandler.HandleAsync(new GetKsefConfigurationQuery(), cancellationToken);
+        var syncStatusResult = await _syncStatusHandler.HandleAsync(new GetKsefSyncStatusQuery(), cancellationToken);
+
+        var ksefStatus = ksefConfigResult.IsSuccess
+            ? ksefConfigResult.Value.ConnectionStatus
+            : KsefConnectionStatus.NotConfigured;
+
+        var hasCredentials = ksefConfigResult.IsSuccess
+            && (ksefConfigResult.Value.HasToken || ksefConfigResult.Value.HasCertificate);
+
+        var syncLogs = syncLogsResult.IsSuccess ? syncLogsResult.Value : [];
 
         var viewModel = new UploadsViewModel
         {
-            SyncLogs = syncLogsResult.IsSuccess ? syncLogsResult.Value : [],
+            KsefStatus = ksefStatus,
+            SyncLogs = syncLogs,
             SalesBatches = batchesResult.IsSuccess ? batchesResult.Value : [],
             LastXmlBatchResult = DeserializeTempData<BatchImportInvoicesResultDto>(XmlResultTempDataKey),
             LastCsvImportResult = DeserializeTempData<ImportSalesResultDto>(CsvResultTempDataKey),
-            LastKsefSyncResult = DeserializeTempData<KsefSyncResultDto>(SyncResultTempDataKey)
+            LastKsefSyncResult = DeserializeTempData<KsefSyncResultDto>(SyncResultTempDataKey),
+            SyncPanel = new KsefSyncPanelViewModel
+            {
+                KsefStatus = ksefStatus,
+                HasCredentials = hasCredentials,
+                ReturnController = "Uploads",
+                SyncStatus = syncStatusResult.IsSuccess ? syncStatusResult.Value : null,
+                SyncLogs = syncLogs
+            }
         };
 
         return View(viewModel);
@@ -269,6 +305,57 @@ public sealed class UploadsController : Controller
         {
             TempData["SuccessMessage"] =
                 $"Synchronizacja KSeF 2.0 zakończona sukcesem: pobrano {sync.FetchedCount}, zaimportowano {sync.ImportedCount}, duplikaty {sync.SkippedDuplicateCount}.";
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> StartBackfill(
+        string? preset = null,
+        DateOnly? fromDate = null,
+        DateOnly? toDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        var rangeResult = KsefSyncApiController.ResolveBackfillRangeUtc(
+            new StartKsefBackfillRequest(preset, fromDate, toDate),
+            _timeProvider);
+
+        if (rangeResult.IsFailure)
+        {
+            TempData["ErrorMessage"] = rangeResult.Error.Message;
+            return RedirectToAction(nameof(Index));
+        }
+
+        var result = await _startBackfillHandler.HandleAsync(
+            new StartKsefBackfillCommand(rangeResult.Value.FromUtc, rangeResult.Value.ToUtc),
+            cancellationToken);
+
+        if (result.IsFailure)
+        {
+            TempData[result.Error.Type == ErrorType.Conflict ? "WarningMessage" : "ErrorMessage"] = result.Error.Message;
+        }
+        else
+        {
+            TempData["SuccessMessage"] = "Rozpoczęto pobieranie historii faktur z KSeF w tle.";
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> CheckNow(CancellationToken cancellationToken = default)
+    {
+        var result = await _startIncrementalHandler.HandleAsync(new StartKsefIncrementalSyncCommand(), cancellationToken);
+        if (result.IsFailure)
+        {
+            TempData[result.Error.Type == ErrorType.Conflict ? "WarningMessage" : "ErrorMessage"] = result.Error.Message;
+        }
+        else
+        {
+            TempData["SuccessMessage"] = "Uruchomiono sprawdzanie nowych faktur w KSeF.";
         }
 
         return RedirectToAction(nameof(Index));

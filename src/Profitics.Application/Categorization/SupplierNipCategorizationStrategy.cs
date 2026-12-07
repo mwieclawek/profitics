@@ -20,11 +20,17 @@ public sealed class SupplierNipCategorizationStrategy : ICategorizationStrategy
         ArgumentNullException.ThrowIfNull(invoice);
         ArgumentNullException.ThrowIfNull(activeRules);
 
+        if (invoice.SupplierNip is null)
+        {
+            return Task.FromResult<CategorizationDecisionDto?>(null);
+        }
+
+        var supplierNipValue = invoice.SupplierNip.Value;
         var matchedRule = activeRules
             .Where(rule => rule.IsActive && rule.RuleType == RuleType.SupplierNip)
             .OrderBy(rule => rule.Priority)
             .ThenBy(rule => rule.CreatedAtUtc)
-            .FirstOrDefault(rule => string.Equals(rule.Pattern, invoice.SupplierNip.Value, StringComparison.Ordinal));
+            .FirstOrDefault(rule => string.Equals(rule.Pattern, supplierNipValue, StringComparison.Ordinal));
 
         if (matchedRule is null)
         {

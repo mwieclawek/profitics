@@ -1,0 +1,124 @@
+@model CreateManualExpenseViewModel
+@{
+    ViewData["Title"] = "Dodaj koszt ręczny";
+}
+
+<nav aria-label="Okruchy nawigacyjne" class="mb-3">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a asp-controller="Dashboard" asp-action="Index">Panel Kontrolny</a></li>
+        <li class="breadcrumb-item"><a asp-controller="Invoices" asp-action="Index">Faktury i Płatności</a></li>
+        <li class="breadcrumb-item active" aria-current="page">Dodaj koszt ręczny</li>
+    </ol>
+</nav>
+
+<div class="row justify-content-center">
+    <div class="col-12 col-xl-9">
+        <div class="gl-card p-3 p-md-4">
+            <div class="mb-4">
+                <h1 class="h3 fw-bold mb-1">Dodaj koszt ręczny (spoza KSeF)</h1>
+                <p class="text-muted small mb-0">
+                    Zarejestruj wydatek nieobsługiwany przez KSeF (np. ZUS, czynsz, paragon z NIP, faktura zagraniczna). Koszt automatycznie zasili raporty Food Cost % i zobowiązań.
+                </p>
+            </div>
+
+            @if (!ViewData.ModelState.IsValid)
+            {
+                <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2 small" role="alert"></div>
+            }
+
+            <form asp-action="CreateManual" method="post" enctype="multipart/form-data">
+                <div class="row g-3">
+                    <div class="col-12 col-md-7">
+                        <label asp-for="SupplierName" class="form-label small fw-semibold"></label>
+                        <input asp-for="SupplierName" class="form-control" placeholder="np. Zakład Ubezpieczeń Społecznych / Dostawca Zagraniczny" />
+                        <span asp-validation-for="SupplierName" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-5">
+                        <label asp-for="SupplierNip" class="form-label small fw-semibold"></label>
+                        <input asp-for="SupplierNip" class="form-control gl-num" placeholder="opcjonalnie 10 cyfr" />
+                        <span asp-validation-for="SupplierNip" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-4">
+                        <label asp-for="InvoiceNumber" class="form-label small fw-semibold"></label>
+                        <input asp-for="InvoiceNumber" class="form-control" placeholder="np. RACH/2026/11/01" />
+                        <span asp-validation-for="InvoiceNumber" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-6 col-md-4">
+                        <label asp-for="IssueDate" class="form-label small fw-semibold"></label>
+                        <input asp-for="IssueDate" type="date" class="form-control" />
+                        <span asp-validation-for="IssueDate" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-6 col-md-4">
+                        <label asp-for="DueDate" class="form-label small fw-semibold"></label>
+                        <input asp-for="DueDate" type="date" class="form-control" />
+                        <span asp-validation-for="DueDate" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-4">
+                        <label asp-for="TotalNet" class="form-label small fw-semibold"></label>
+                        <input asp-for="TotalNet" type="text" class="form-control gl-num" placeholder="np. 1000,00" />
+                        <span asp-validation-for="TotalNet" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-4">
+                        <label asp-for="TotalGross" class="form-label small fw-semibold"></label>
+                        <input asp-for="TotalGross" type="text" class="form-control gl-num" placeholder="np. 1230,00" />
+                        <span asp-validation-for="TotalGross" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-4">
+                        <label asp-for="Currency" class="form-label small fw-semibold"></label>
+                        <input asp-for="Currency" class="form-control text-uppercase" maxlength="3" />
+                        <span asp-validation-for="Currency" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label asp-for="CategoryId" class="form-label small fw-semibold"></label>
+                        <select asp-for="CategoryId" class="form-select">
+                            @foreach (var cat in Model.Categories)
+                            {
+                                <option value="@cat.Id">@cat.Name</option>
+                            }
+                        </select>
+                        <span asp-validation-for="CategoryId" class="text-danger small"></span>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label asp-for="PaymentMethod" class="form-label small fw-semibold"></label>
+                        <select asp-for="PaymentMethod" class="form-select">
+                            <option value="">Nie określono</option>
+                            <option value="@PaymentMethod.BankTransfer">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.BankTransfer)</option>
+                            <option value="@PaymentMethod.Cash">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Cash)</option>
+                            <option value="@PaymentMethod.Card">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Card)</option>
+                            <option value="@PaymentMethod.Other">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Other)</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12">
+                        <div class="form-check form-switch">
+                            <input asp-for="IsPaid" class="form-check-input" role="switch" />
+                            <label asp-for="IsPaid" class="form-check-label small fw-semibold"></label>
+                        </div>
+                    </div>
+
+                    <div class="col-12">
+                        <label asp-for="Attachment" class="form-label small fw-semibold"></label>
+                        <input asp-for="Attachment" type="file" class="form-control" accept=".pdf,.jpg,.jpeg,.png" />
+                        <div class="form-text">Opcjonalny skan rachunku lub faktury (PDF, JPG, PNG, do 10 MB).</div>
+                    </div>
+                </div>
+
+                <div class="mt-4 d-flex flex-wrap gap-2">
+                    <button type="submit" class="btn btn-primary fw-semibold">
+                        <i class="bi bi-plus-circle me-1"></i>Zapisz koszt ręczny
+                    </button>
+                    <a asp-action="Index" class="btn btn-outline-secondary">Anuluj</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>

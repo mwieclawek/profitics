@@ -17,6 +17,8 @@ public sealed class AppDbContext : DbContext
     public DbSet<SalesRecord> SalesRecords => Set<SalesRecord>();
     public DbSet<SalesProductRule> SalesProductRules => Set<SalesProductRule>();
     public DbSet<KsefSyncLog> KsefSyncLogs => Set<KsefSyncLog>();
+    public DbSet<AppUser> AppUsers => Set<AppUser>();
+    public DbSet<KsefConfiguration> KsefConfigurations => Set<KsefConfiguration>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

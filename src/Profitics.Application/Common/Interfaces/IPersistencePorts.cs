@@ -21,6 +21,10 @@ public interface IInvoiceRepository
 
     Task<bool> ExistsByKsefNumberAsync(string ksefNumber, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlySet<string>> GetExistingKsefNumbersAsync(
+        IEnumerable<string> ksefNumbers,
+        CancellationToken cancellationToken = default);
+
     Task<Invoice?> GetByIdWithLinesAsync(Guid id, CancellationToken cancellationToken = default);
 
     Task<Invoice?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
@@ -99,6 +103,14 @@ public interface ISalesRepository
 public interface IKsefSyncLogRepository
 {
     Task<DateTime?> GetLastSuccessfulSyncUtcAsync(CancellationToken cancellationToken = default);
+
+    Task<KsefSyncLog?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task<KsefSyncLog?> GetActiveAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<KsefSyncLog>> GetUnfinishedRunsAsync(CancellationToken cancellationToken = default);
+
+    Task<KsefSyncLogDto?> GetLatestCompletedAsync(CancellationToken cancellationToken = default);
 
     Task AddAsync(KsefSyncLog log, CancellationToken cancellationToken = default);
 

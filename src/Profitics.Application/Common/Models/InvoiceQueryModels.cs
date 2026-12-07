@@ -6,7 +6,7 @@ public sealed record InvoiceSummaryDto(
     Guid Id,
     string? KsefNumber,
     string InvoiceNumber,
-    string SupplierNip,
+    string? SupplierNip,
     string SupplierName,
     DateOnly IssueDate,
     DateOnly DueDate,
@@ -22,7 +22,8 @@ public sealed record InvoiceSummaryDto(
     string CategoryName,
     CategorizationSource CategorizationSource,
     IngestionSource IngestionSource,
-    int LineCount);
+    int LineCount,
+    PaymentMethod? PaymentMethod = null);
 
 public sealed record InvoiceLineDto(
     Guid Id,
@@ -40,9 +41,9 @@ public sealed record InvoiceLineDto(
 public sealed record InvoiceDetailDto(
     Guid Id,
     string? KsefNumber,
-    string XmlSha256Hash,
+    string? XmlSha256Hash,
     string InvoiceNumber,
-    string SupplierNip,
+    string? SupplierNip,
     string SupplierName,
     string? BuyerNip,
     DateOnly IssueDate,
@@ -61,15 +62,18 @@ public sealed record InvoiceDetailDto(
     string CategoryName,
     CategorizationSource CategorizationSource,
     IngestionSource IngestionSource,
-    string RawXmlBlobPath,
+    string? RawXmlBlobPath,
     DateTime ImportedAtUtc,
-    IReadOnlyList<InvoiceLineDto> Lines);
+    IReadOnlyList<InvoiceLineDto> Lines,
+    PaymentMethod? PaymentMethod = null,
+    string? AttachmentBlobPath = null,
+    string? AttachmentFileName = null);
 
 public sealed record LiabilityItemDto(
     Guid InvoiceId,
     string InvoiceNumber,
     string SupplierName,
-    string SupplierNip,
+    string? SupplierNip,
     DateOnly DueDate,
     int DaysUntilDue,
     decimal TotalGross,

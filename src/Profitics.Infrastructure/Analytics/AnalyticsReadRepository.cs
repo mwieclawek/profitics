@@ -246,6 +246,7 @@ public sealed class AnalyticsReadRepository : IAnalyticsReadRepository
                 FROM dbo.InvoiceLines il
                 INNER JOIN dbo.Invoices i ON i.Id = il.InvoiceId
                 WHERE il.UnitNetPrice > 0
+                  AND i.SupplierNip IS NOT NULL
             )
             SELECT
                 InvoiceId,

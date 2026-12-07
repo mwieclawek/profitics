@@ -1,0 +1,393 @@
+@model KsefSyncPanelViewModel
+@{
+    var isDisabled = Model.KsefStatus == KsefConnectionStatus.NotConfigured && !Model.HasCredentials;
+    var status = Model.SyncStatus;
+    var isRunning = status?.IsRunning == true;
+    var pct = status is { TotalChunks: > 0 }
+        ? Math.Clamp((int)Math.Round(status.CompletedChunks * 100.0 / status.TotalChunks), 0, 100)
+        : 0;
+}
+
+<div class="gl-card p-3 p-md-4 mb-4" id="ksefSyncPanelRoot" data-is-running="@(isRunning ? "true" : "false")">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+        <div>
+            <h2 class="h5 fw-semibold mb-1">
+                <i class="bi bi-cloud-download text-primary me-2"></i>Synchronizacja KSeF 2.0 (Backfill i przyrostowa)
+            </h2>
+            <div class="small text-muted">
+                Kursor KSeF (data przyjęcia):
+                <strong id="ksefCursorDisplay" class="gl-num">
+                    @(status?.LastSyncedKsefTimestampUtc.HasValue == true
+                        ? PolishUiFormatter.FormatWarsawDateTime(status.LastSyncedKsefTimestampUtc.Value)
+                        : "Brak (pierwsze uruchomienie pobierze 30 dni)")
+                </strong>
+            </div>
+        </div>
+
+        <form asp-controller="@Model.ReturnController" asp-action="CheckNow" method="post" class="d-inline" id="ksefCheckNowForm">
+            <button type="submit" class="btn btn-dark" id="ksefCheckNowBtn" @(isDisabled || isRunning ? "disabled" : null)>
+                <i class="bi bi-arrow-repeat me-1"></i>Sprawdź nowe teraz
+            </button>
+        </form>
+    </div>
+
+    <div id="ksefSyncAlertBox" class="alert alert-warning py-2 small d-none" role="alert"></div>
+
+    <!-- Live Progress Card -->
+    <div id="ksefSyncProgressCard" class="p-3 bg-light border rounded mb-3 @(isRunning ? "" : "d-none")">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <div>
+                <span class="badge text-bg-primary me-2" id="ksefProgressModeBadge">
+                    @(status?.Mode == KsefSyncMode.Backfill ? "Historia (Backfill)" : "Przyrostowa")
+                </span>
+                <span class="small fw-semibold" id="ksefProgressWindowText">
+                    @if (status?.CurrentChunkFromUtc != null && status.CurrentChunkToUtc != null)
+                    {
+                        @($"{PolishUiFormatter.FormatWarsawDateTime(status.CurrentChunkFromUtc.Value)} – {PolishUiFormatter.FormatWarsawDateTime(status.CurrentChunkToUtc.Value)}")
+                    }
+                    else
+                    {
+                        @("Przygotowywanie okna synchronizacji...")
+                    }
+                </span>
+            </div>
+            <span class="small gl-num fw-semibold" id="ksefProgressChunkText">
+                Okno @(status?.CompletedChunks ?? 0) / @(status?.TotalChunks ?? 0)
+            </span>
+        </div>
+
+        <div class="progress mb-2" style="height: 10px;">
+            <div id="ksefProgressBar" class="progress-bar progress-bar-striped progress-bar-animated"
+                 role="progressbar" style="width: @pct%" aria-valuenow="@pct" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+
+        <div class="d-flex flex-wrap gap-3 small text-muted">
+            <span>Pobrane: <strong id="ksefCountFetched" class="gl-num text-dark">@(status?.FetchedCount ?? 0)</strong></span>
+            <span>Nowe: <strong id="ksefCountImported" class="gl-num text-success">@(status?.ImportedCount ?? 0)</strong></span>
+            <span>Pominięte: <strong id="ksefCountSkipped" class="gl-num text-secondary">@(status?.SkippedDuplicateCount ?? 0)</strong></span>
+            <span>Błędy: <strong id="ksefCountFailed" class="gl-num text-danger">@(status?.FailedCount ?? 0)</strong></span>
+        </div>
+    </div>
+
+    <!-- Historical Backfill Form -->
+    <div class="border rounded p-3 bg-body-tertiary mb-3">
+        <h3 class="h6 fw-semibold mb-2">Pobierz historię z KSeF (Backfill)</h3>
+        <p class="small text-muted mb-2">
+            Automatycznie dzieli długi zakres dat na okna maksymalnie po 30 dni i zapisuje postęp w bazie po każdym oknie.
+        </p>
+
+        <form asp-controller="@Model.ReturnController" asp-action="StartBackfill" method="post" id="ksefBackfillForm" class="row g-2 align-items-end">
+            <div class="col-12">
+                <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Presety historii KSeF">
+                    <button type="button" class="btn btn-outline-primary ksef-preset-btn" data-preset="1m" @(isDisabled || isRunning ? "disabled" : null)>1 miesiąc</button>
+                    <button type="button" class="btn btn-outline-primary ksef-preset-btn" data-preset="3m" @(isDisabled || isRunning ? "disabled" : null)>3 miesiące</button>
+                    <button type="button" class="btn btn-outline-primary ksef-preset-btn" data-preset="6m" @(isDisabled || isRunning ? "disabled" : null)>6 miesięcy</button>
+                    <button type="button" class="btn btn-outline-primary ksef-preset-btn" data-preset="12m" @(isDisabled || isRunning ? "disabled" : null)>12 miesięcy</button>
+                </div>
+            </div>
+
+            <div class="col-12 col-sm-4">
+                <label for="ksefBackfillFrom" class="form-label small fw-semibold mb-1">Data od</label>
+                <input id="ksefBackfillFrom" type="date" name="fromDate" class="form-control form-control-sm" @(isDisabled ? "disabled" : null) />
+            </div>
+
+            <div class="col-12 col-sm-4">
+                <label for="ksefBackfillTo" class="form-label small fw-semibold mb-1">Data do</label>
+                <input id="ksefBackfillTo" type="date" name="toDate" class="form-control form-control-sm" @(isDisabled ? "disabled" : null) />
+            </div>
+
+            <div class="col-12 col-sm-4">
+                <button type="submit" class="btn btn-primary btn-sm w-100 fw-semibold" id="ksefBackfillSubmitBtn" @(isDisabled || isRunning ? "disabled" : null)>
+                    <i class="bi bi-clock-history me-1"></i>Pobierz historię z KSeF
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Sync Logs Table -->
+    <div class="d-flex justify-content-between align-items-center mb-2">
+        <h3 class="h6 fw-semibold mb-0">Historia synchronizacji KSeF 2.0</h3>
+        <span class="small text-muted">Ostatnie 20</span>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table table-sm gl-table-hover mb-0 small" id="ksefSyncLogsTable">
+            <thead class="table-light">
+                <tr>
+                    <th>Rozpoczęto</th>
+                    <th>Tryb</th>
+                    <th>Zakres</th>
+                    <th>Status</th>
+                    <th class="text-end">Pobrano</th>
+                    <th class="text-end">Nowe</th>
+                    <th class="text-end">Duplikaty</th>
+                    <th class="text-end">Błędy</th>
+                </tr>
+            </thead>
+            <tbody id="ksefSyncLogsBody">
+                @if (Model.SyncLogs.Count == 0)
+                {
+                    <tr>
+                        <td colspan="8" class="text-center text-muted py-3">Brak zarejestrowanych synchronizacji KSeF.</td>
+                    </tr>
+                }
+                else
+                {
+                    @foreach (var log in Model.SyncLogs)
+                    {
+                        var statusBadge = PolishUiFormatter.GetSyncStatusBadge(log.Status);
+                        var modeBadge = PolishUiFormatter.GetSyncModeBadge(log.Mode);
+                        <tr>
+                            <td class="gl-num">
+                                @PolishUiFormatter.FormatWarsawDateTime(log.StartedAtUtc)
+                                @if (!string.IsNullOrWhiteSpace(log.ErrorMessage))
+                                {
+                                    <div class="text-danger">@log.ErrorMessage</div>
+                                }
+                            </td>
+                            <td><span class="badge @modeBadge.BadgeCss">@modeBadge.Label</span></td>
+                            <td class="gl-num text-muted">
+                                @if (log.RequestedFromUtc.HasValue && log.RequestedToUtc.HasValue)
+                                {
+                                    @($"{PolishUiFormatter.FormatWarsawDateTime(log.RequestedFromUtc.Value)} – {PolishUiFormatter.FormatWarsawDateTime(log.RequestedToUtc.Value)}")
+                                }
+                                else
+                                {
+                                    @("—")
+                                }
+                            </td>
+                            <td><span class="badge @statusBadge.BadgeCss">@statusBadge.Label</span></td>
+                            <td class="text-end gl-num">@log.FetchedCount</td>
+                            <td class="text-end gl-num fw-semibold">@log.ImportedCount</td>
+                            <td class="text-end gl-num">@log.SkippedDuplicateCount</td>
+                            <td class="text-end gl-num @(log.FailedCount > 0 ? "text-danger fw-semibold" : "")">@log.FailedCount</td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+(function () {
+    const root = document.getElementById('ksefSyncPanelRoot');
+    if (!root || root.dataset.initialized === 'true') return;
+    root.dataset.initialized = 'true';
+
+    const progressCard = document.getElementById('ksefSyncProgressCard');
+    const progressBar = document.getElementById('ksefProgressBar');
+    const modeBadge = document.getElementById('ksefProgressModeBadge');
+    const windowText = document.getElementById('ksefProgressWindowText');
+    const chunkText = document.getElementById('ksefProgressChunkText');
+    const fetchedEl = document.getElementById('ksefCountFetched');
+    const importedEl = document.getElementById('ksefCountImported');
+    const skippedEl = document.getElementById('ksefCountSkipped');
+    const failedEl = document.getElementById('ksefCountFailed');
+    const cursorEl = document.getElementById('ksefCursorDisplay');
+    const alertBox = document.getElementById('ksefSyncAlertBox');
+    const logsBody = document.getElementById('ksefSyncLogsBody');
+    const checkNowBtn = document.getElementById('ksefCheckNowBtn');
+    const backfillBtn = document.getElementById('ksefBackfillSubmitBtn');
+    const presetButtons = root.querySelectorAll('.ksef-preset-btn');
+
+    let pollTimer = null;
+
+    function formatWarsaw(iso) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return '—';
+        return new Intl.DateTimeFormat('pl-PL', {
+            timeZone: 'Europe/Warsaw',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit'
+        }).format(d);
+    }
+
+    function showAlert(msg, cssClass) {
+        if (!alertBox) return;
+        if (!msg) {
+            alertBox.classList.add('d-none');
+            alertBox.textContent = '';
+            return;
+        }
+        alertBox.className = 'alert py-2 small ' + (cssClass || 'alert-warning');
+        alertBox.textContent = msg;
+        alertBox.classList.remove('d-none');
+    }
+
+    function setButtonsBusy(running) {
+        if (checkNowBtn && @(isDisabled ? "false" : "true")) checkNowBtn.disabled = running;
+        if (backfillBtn && @(isDisabled ? "false" : "true")) backfillBtn.disabled = running;
+        presetButtons.forEach(b => { if (@(isDisabled ? "false" : "true")) b.disabled = running; });
+    }
+
+    function renderStatus(s) {
+        if (!s) return;
+        if (cursorEl && s.lastSyncedKsefTimestampUtc) {
+            cursorEl.textContent = formatWarsaw(s.lastSyncedKsefTimestampUtc);
+        }
+
+        const running = !!s.isRunning;
+        setButtonsBusy(running);
+
+        if (running) {
+            progressCard.classList.remove('d-none');
+            const total = s.totalChunks || 0;
+            const done = s.completedChunks || 0;
+            const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 10;
+            progressBar.style.width = pct + '%';
+            progressBar.setAttribute('aria-valuenow', String(pct));
+            modeBadge.textContent = s.mode === 2 ? 'Historia (Backfill)' : 'Przyrostowa';
+            chunkText.textContent = 'Okno ' + done + ' / ' + total;
+            windowText.textContent = (s.currentChunkFromUtc && s.currentChunkToUtc)
+                ? (formatWarsaw(s.currentChunkFromUtc) + ' – ' + formatWarsaw(s.currentChunkToUtc))
+                : 'Oczekiwanie w kolejce...';
+            fetchedEl.textContent = String(s.fetchedCount || 0);
+            importedEl.textContent = String(s.importedCount || 0);
+            skippedEl.textContent = String(s.skippedDuplicateCount || 0);
+            failedEl.textContent = String(s.failedCount || 0);
+        } else {
+            progressCard.classList.add('d-none');
+        }
+    }
+
+    function statusBadgeHtml(status) {
+        switch (status) {
+            case 1: return '<span class="badge text-bg-success">Zakończona sukcesem</span>';
+            case 2: return '<span class="badge text-bg-warning">Częściowe błędy</span>';
+            case 3: return '<span class="badge text-bg-danger">Błąd synchronizacji</span>';
+            case 4: return '<span class="badge text-bg-secondary">W kolejce</span>';
+            case 5: return '<span class="badge text-bg-primary">W trakcie</span>';
+            case 6: return '<span class="badge text-bg-dark">Anulowana</span>';
+            default: return '<span class="badge text-bg-secondary">' + status + '</span>';
+        }
+    }
+
+    function modeBadgeHtml(mode) {
+        return mode === 2
+            ? '<span class="badge text-bg-info">Historia (Backfill)</span>'
+            : '<span class="badge text-bg-light border text-dark">Przyrostowa</span>';
+    }
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text || '';
+        return div.innerHTML;
+    }
+
+    async function refreshLogs() {
+        try {
+            const resp = await fetch('/api/ksef/sync/logs?take=20', { credentials: 'same-origin' });
+            if (!resp.ok) return;
+            const logs = await resp.json();
+            if (!Array.isArray(logs) || !logsBody) return;
+            if (logs.length === 0) {
+                logsBody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-3">Brak zarejestrowanych synchronizacji KSeF.</td></tr>';
+                return;
+            }
+            logsBody.innerHTML = logs.map(l => {
+                const err = l.errorMessage ? '<div class="text-danger">' + escapeHtml(l.errorMessage) + '</div>' : '';
+                const range = (l.requestedFromUtc && l.requestedToUtc)
+                    ? (formatWarsaw(l.requestedFromUtc) + ' – ' + formatWarsaw(l.requestedToUtc))
+                    : '—';
+                const failCls = l.failedCount > 0 ? 'text-danger fw-semibold' : '';
+                return '<tr>' +
+                    '<td class="gl-num">' + formatWarsaw(l.startedAtUtc) + err + '</td>' +
+                    '<td>' + modeBadgeHtml(l.mode) + '</td>' +
+                    '<td class="gl-num text-muted">' + range + '</td>' +
+                    '<td>' + statusBadgeHtml(l.status) + '</td>' +
+                    '<td class="text-end gl-num">' + l.fetchedCount + '</td>' +
+                    '<td class="text-end gl-num fw-semibold">' + l.importedCount + '</td>' +
+                    '<td class="text-end gl-num">' + l.skippedDuplicateCount + '</td>' +
+                    '<td class="text-end gl-num ' + failCls + '">' + l.failedCount + '</td>' +
+                    '</tr>';
+            }).join('');
+        } catch { }
+    }
+
+    function stopPolling() {
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    }
+
+    async function pollOnce() {
+        try {
+            const resp = await fetch('/api/ksef/sync/status', { credentials: 'same-origin' });
+            if (!resp.ok) return;
+            const status = await resp.json();
+            renderStatus(status);
+            await refreshLogs();
+            if (!status.isRunning) {
+                stopPolling();
+            }
+        } catch { }
+    }
+
+    function startPolling() {
+        if (pollTimer) return;
+        pollTimer = setInterval(pollOnce, 2000);
+    }
+
+    async function triggerAsync(url, bodyObj) {
+        showAlert(null);
+        try {
+            const resp = await fetch(url, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: bodyObj ? { 'Content-Type': 'application/json' } : {},
+                body: bodyObj ? JSON.stringify(bodyObj) : null
+            });
+
+            const data = await resp.json().catch(() => null);
+            if (resp.status === 202 && data) {
+                renderStatus(data);
+                await refreshLogs();
+                startPolling();
+                return;
+            }
+
+            if (resp.status === 409) {
+                showAlert((data && data.detail) || 'Synchronizacja KSeF jest już uruchomiona.', 'alert-warning');
+                startPolling();
+                return;
+            }
+
+            showAlert((data && data.detail) || 'Nie udało się uruchomić synchronizacji KSeF.', 'alert-danger');
+        } catch {
+            showAlert('Błąd komunikacji z serwerem podczas uruchamiania synchronizacji.', 'alert-danger');
+        }
+    }
+
+    const checkNowForm = document.getElementById('ksefCheckNowForm');
+    if (checkNowForm) {
+        checkNowForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            triggerAsync('/api/ksef/sync/incremental', null);
+        });
+    }
+
+    const backfillForm = document.getElementById('ksefBackfillForm');
+    if (backfillForm) {
+        backfillForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            const fromVal = document.getElementById('ksefBackfillFrom')?.value || null;
+            const toVal = document.getElementById('ksefBackfillTo')?.value || null;
+            triggerAsync('/api/ksef/sync/backfill', { fromDate: fromVal, toDate: toVal });
+        });
+    }
+
+    presetButtons.forEach(btn => {
+        btn.addEventListener('click', function () {
+            const preset = btn.dataset.preset;
+            triggerAsync('/api/ksef/sync/backfill', { preset: preset });
+        });
+    });
+
+    if (root.dataset.isRunning === 'true') {
+        startPolling();
+    }
+})();
+</script>

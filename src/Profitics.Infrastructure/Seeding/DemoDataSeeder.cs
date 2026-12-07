@@ -77,34 +77,48 @@ public sealed class DemoDataSeeder
     {
         // Note: 9990000072 (MakroMix) is intentionally NOT seeded as a SupplierNip rule
         // so ProductKeywordCategorizationStrategy demonstrates weighted keyword classification.
-        (string Nip, int CategoryId)[] supplierRules =
+        (RuleType Type, string Pattern, int CategoryId, int Priority)[] demoRules =
         [
-            (SyntheticKsefXmlGenerator.GastroHurtNip, CostCategory.KitchenId),
-            (SyntheticKsefXmlGenerator.BrowarNip, CostCategory.BarId),
-            (SyntheticKsefXmlGenerator.EkoEnergiaNip, CostCategory.UtilitiesId),
-            (SyntheticKsefXmlGenerator.KamienicaNip, CostCategory.RentFixedId),
-            (SyntheticKsefXmlGenerator.CzystyLokalNip, CostCategory.ChemicalsPackagingId)
+            (RuleType.SupplierNip, SyntheticKsefXmlGenerator.GastroHurtNip, CostCategory.KitchenId, 10),
+            (RuleType.SupplierNip, SyntheticKsefXmlGenerator.BrowarNip, CostCategory.BarId, 10),
+            (RuleType.SupplierNip, SyntheticKsefXmlGenerator.EkoEnergiaNip, CostCategory.UtilitiesId, 10),
+            (RuleType.SupplierNip, SyntheticKsefXmlGenerator.KamienicaNip, CostCategory.RentFixedId, 10),
+            (RuleType.SupplierNip, SyntheticKsefXmlGenerator.CzystyLokalNip, CostCategory.ChemicalsPackagingId, 10),
+            (RuleType.ProductKeyword, "łosoś", CostCategory.KitchenId, 10),
+            (RuleType.ProductKeyword, "masło", CostCategory.KitchenId, 11),
+            (RuleType.ProductKeyword, "wołowin", CostCategory.KitchenId, 12),
+            (RuleType.ProductKeyword, "mąka", CostCategory.KitchenId, 13),
+            (RuleType.ProductKeyword, "oliwa", CostCategory.KitchenId, 14),
+            (RuleType.ProductKeyword, "kawa", CostCategory.BarId, 20),
+            (RuleType.ProductKeyword, "piwo", CostCategory.BarId, 21),
+            (RuleType.ProductKeyword, "wino", CostCategory.BarId, 22),
+            (RuleType.ProductKeyword, "tonik", CostCategory.BarId, 23),
+            (RuleType.ProductKeyword, "rękawiczk", CostCategory.ChemicalsPackagingId, 30),
+            (RuleType.ProductKeyword, "pojemnik", CostCategory.ChemicalsPackagingId, 31),
+            (RuleType.ProductKeyword, "detergent", CostCategory.ChemicalsPackagingId, 32),
+            (RuleType.ProductKeyword, "energia elektryczna", CostCategory.UtilitiesId, 40),
+            (RuleType.ProductKeyword, "czynsz", CostCategory.RentFixedId, 50)
         ];
 
         var existingRules = await _ruleRepository.GetAllAsync(activeOnly: false, cancellationToken);
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         var addedCount = 0;
 
-        foreach (var (nip, categoryId) in supplierRules)
+        foreach (var (ruleType, pattern, categoryId, priority) in demoRules)
         {
             var alreadyExists = existingRules.Any(r =>
-                r.RuleType == RuleType.SupplierNip &&
-                string.Equals(r.Pattern, nip, StringComparison.Ordinal));
+                r.RuleType == ruleType &&
+                string.Equals(r.Pattern, pattern, StringComparison.OrdinalIgnoreCase));
 
             if (alreadyExists)
             {
                 continue;
             }
 
-            var ruleResult = CategorizationRule.Create(RuleType.SupplierNip, nip, categoryId, priority: 10, utcNow);
+            var ruleResult = CategorizationRule.Create(ruleType, pattern, categoryId, priority, utcNow);
             if (ruleResult.IsFailure)
             {
-                _logger.LogWarning("Failed to create demo SupplierNip rule for {Nip}: {Error}", nip, ruleResult.Error.Message);
+                _logger.LogWarning("Failed to create demo rule '{Pattern}': {Error}", pattern, ruleResult.Error.Message);
                 continue;
             }
 

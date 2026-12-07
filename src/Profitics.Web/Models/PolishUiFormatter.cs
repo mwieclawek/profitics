@@ -77,7 +77,41 @@ public static class PolishUiFormatter
         IngestionSource.ManualUpload => "Import ręczny XML",
         IngestionSource.KsefApi => "KSeF API 2.0",
         IngestionSource.DemoSeeder => "Dane demo",
+        IngestionSource.ManualExpense => "Koszt ręczny",
         _ => source.ToString()
+    };
+
+    public static string GetPaymentMethodLabel(PaymentMethod? method) => method switch
+    {
+        PaymentMethod.BankTransfer => "Przelew bankowy",
+        PaymentMethod.Cash => "Gotówka",
+        PaymentMethod.Card => "Karta",
+        PaymentMethod.Other => "Inna",
+        null => "—",
+        _ => method.Value.ToString()
+    };
+
+    public static (string Label, string BadgeCss) GetKsefConnectionStatusBadge(KsefConnectionStatus status) => status switch
+    {
+        KsefConnectionStatus.Connected => ("Połączono", "text-bg-success"),
+        KsefConnectionStatus.Error => ("Błąd", "text-bg-danger"),
+        KsefConnectionStatus.NotConfigured => ("Nie skonfigurowano", "text-bg-secondary"),
+        _ => (status.ToString(), "text-bg-secondary")
+    };
+
+    public static string GetKsefEnvironmentLabel(KsefEnvironment environment) => environment switch
+    {
+        KsefEnvironment.Test => "Testowe (api-test.ksef.mf.gov.pl)",
+        KsefEnvironment.Demo => "Demo (api-demo.ksef.mf.gov.pl)",
+        KsefEnvironment.Production => "Produkcyjne (api.ksef.mf.gov.pl)",
+        _ => environment.ToString()
+    };
+
+    public static string GetKsefAuthModeLabel(KsefAuthMode authMode) => authMode switch
+    {
+        KsefAuthMode.Token => "Token autoryzacyjny KSeF",
+        KsefAuthMode.XadesCertificate => "Certyfikat (.p12 / .pfx)",
+        _ => authMode.ToString()
     };
 
     public static string GetRuleTypeLabel(RuleType ruleType) => ruleType switch
@@ -109,7 +143,17 @@ public static class PolishUiFormatter
         SyncStatus.Succeeded => ("Zakończona sukcesem", "text-bg-success"),
         SyncStatus.PartiallyFailed => ("Częściowe błędy", "text-bg-warning"),
         SyncStatus.Failed => ("Błąd synchronizacji", "text-bg-danger"),
+        SyncStatus.Queued => ("W kolejce", "text-bg-secondary"),
+        SyncStatus.Running => ("W trakcie", "text-bg-primary"),
+        SyncStatus.Cancelled => ("Anulowana", "text-bg-dark"),
         _ => (status.ToString(), "text-bg-secondary")
+    };
+
+    public static (string Label, string BadgeCss) GetSyncModeBadge(KsefSyncMode mode) => mode switch
+    {
+        KsefSyncMode.Backfill => ("Historia (Backfill)", "text-bg-info"),
+        KsefSyncMode.Incremental => ("Przyrostowa", "text-bg-light border text-dark"),
+        _ => (mode.ToString(), "text-bg-secondary")
     };
 
     public static bool TryParseDecimalFlexible(string? raw, out decimal parsed)

@@ -40,8 +40,13 @@ services:
       ASPNETCORE_URLS: "http://+:8080"
       ConnectionStrings__DefaultConnection: "Server=mssql,1433;Database=ProfiticsDb;User Id=sa;Password=${MSSQL_SA_PASSWORD:-Profitics_Dev!2026};TrustServerCertificate=True;MultipleActiveResultSets=True"
       ConnectionStrings__BlobStorage: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
-      DemoMode__Enabled: "${DEMO_MODE_ENABLED:-true}"
+      Storage__Provider: "Azurite"
+      DataProtection__KeyRingPath: "/app/keys"
+      AUTH_DEFAULT_ADMIN_PASSWORD: "${AUTH_DEFAULT_ADMIN_PASSWORD:-Admin123!}"
+      DemoMode__Enabled: "${DEMO_MODE_ENABLED:-false}"
       Ksef__Mode: "${KSEF_MODE:-Local}"
+    volumes:
+      - dataprotection_keys:/app/keys
     depends_on:
       mssql:
         condition: service_healthy
@@ -51,3 +56,4 @@ services:
 volumes:
   mssql_data:
   azurite_data:
+  dataprotection_keys:

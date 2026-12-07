@@ -5,9 +5,9 @@ using Profitics.Domain.Enums;
 
 namespace Profitics.Application.Common.Requests;
 
-public sealed record MarkInvoiceAsPaidCommand(Guid InvoiceId) : ICommand<UnitValue>;
+public sealed record MarkInvoiceAsPaidCommand(Guid InvoiceId, PaymentMethod? PaymentMethod = null) : ICommand<UnitValue>;
 
-public sealed record RecordPartialPaymentCommand(Guid InvoiceId, decimal Amount) : ICommand<UnitValue>;
+public sealed record RecordPartialPaymentCommand(Guid InvoiceId, decimal Amount, PaymentMethod? PaymentMethod = null) : ICommand<UnitValue>;
 
 public sealed record AssignInvoiceCategoryCommand(
     Guid InvoiceId,

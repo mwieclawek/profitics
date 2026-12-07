@@ -4,17 +4,32 @@ using Profitics.Domain.Enums;
 namespace Profitics.Domain.Entities;
 
 /// <summary>
-/// Audit log entry for periodic or manual KSeF 2.0 incremental synchronization runs.
+/// Audit log and checkpoint entity for incremental and historical backfill KSeF 2.0 synchronization runs.
 /// </summary>
 public sealed class KsefSyncLog : Entity<Guid>
 {
+    public const int MaxAutoResumeAttempts = 3;
+    private const int MaxErrorLength = 2000;
+
     private KsefSyncLog() { }
 
-    private KsefSyncLog(Guid id, DateTime startedAtUtc)
+    private KsefSyncLog(
+        Guid id,
+        DateTime startedAtUtc,
+        SyncStatus initialStatus,
+        KsefSyncMode mode,
+        DateTime? requestedFromUtc,
+        DateTime? requestedToUtc,
+        int totalChunks)
     {
         Id = id;
         StartedAtUtc = startedAtUtc;
-        Status = SyncStatus.Succeeded;
+        UpdatedAtUtc = startedAtUtc;
+        Status = initialStatus;
+        Mode = mode;
+        RequestedFromUtc = requestedFromUtc;
+        RequestedToUtc = requestedToUtc;
+        TotalChunks = totalChunks;
     }
 
     public DateTime StartedAtUtc { get; private set; }
@@ -23,15 +38,124 @@ public sealed class KsefSyncLog : Entity<Guid>
 
     public SyncStatus Status { get; private set; }
 
+    public KsefSyncMode Mode { get; private set; } = KsefSyncMode.Incremental;
+
+    public DateTime? RequestedFromUtc { get; private set; }
+
+    public DateTime? RequestedToUtc { get; private set; }
+
+    public DateTime? CurrentChunkFromUtc { get; private set; }
+
+    public DateTime? CurrentChunkToUtc { get; private set; }
+
+    public DateTime? LastCompletedChunkEndUtc { get; private set; }
+
+    public int TotalChunks { get; private set; }
+
+    public int CompletedChunks { get; private set; }
+
     public int FetchedCount { get; private set; }
 
     public int ImportedCount { get; private set; }
 
     public int SkippedDuplicateCount { get; private set; }
 
+    public int FailedCount { get; private set; }
+
+    public int ResumeAttemptCount { get; private set; }
+
+    public DateTime UpdatedAtUtc { get; private set; }
+
     public string? ErrorMessage { get; private set; }
 
-    public static KsefSyncLog Start(DateTime startedAtUtc) => new(Guid.NewGuid(), startedAtUtc);
+    public static KsefSyncLog Start(DateTime startedAtUtc) =>
+        new(Guid.NewGuid(), startedAtUtc, SyncStatus.Succeeded, KsefSyncMode.Incremental, null, null, 0);
+
+    public static KsefSyncLog CreateQueued(
+        KsefSyncMode mode,
+        DateTime requestedFromUtc,
+        DateTime requestedToUtc,
+        int totalChunks,
+        DateTime utcNow) =>
+        new(
+            Guid.NewGuid(),
+            utcNow,
+            SyncStatus.Queued,
+            mode,
+            DateTime.SpecifyKind(requestedFromUtc.ToUniversalTime(), DateTimeKind.Utc),
+            DateTime.SpecifyKind(requestedToUtc.ToUniversalTime(), DateTimeKind.Utc),
+            Math.Max(0, totalChunks));
+
+    public void MarkRunning(DateTime utcNow)
+    {
+        Status = SyncStatus.Running;
+        UpdatedAtUtc = utcNow;
+    }
+
+    public void BeginChunk(DateTime chunkFromUtc, DateTime chunkToUtc, DateTime utcNow)
+    {
+        Status = SyncStatus.Running;
+        CurrentChunkFromUtc = DateTime.SpecifyKind(chunkFromUtc.ToUniversalTime(), DateTimeKind.Utc);
+        CurrentChunkToUtc = DateTime.SpecifyKind(chunkToUtc.ToUniversalTime(), DateTimeKind.Utc);
+        UpdatedAtUtc = utcNow;
+    }
+
+    public void RecordChunkCheckpoint(
+        DateTime chunkEndUtc,
+        int fetchedDelta,
+        int importedDelta,
+        int skippedDuplicateDelta,
+        int failedDelta,
+        string? chunkErrorSummary,
+        DateTime utcNow)
+    {
+        LastCompletedChunkEndUtc = DateTime.SpecifyKind(chunkEndUtc.ToUniversalTime(), DateTimeKind.Utc);
+        CompletedChunks++;
+        FetchedCount += Math.Max(0, fetchedDelta);
+        ImportedCount += Math.Max(0, importedDelta);
+        SkippedDuplicateCount += Math.Max(0, skippedDuplicateDelta);
+        FailedCount += Math.Max(0, failedDelta);
+        UpdatedAtUtc = utcNow;
+
+        if (!string.IsNullOrWhiteSpace(chunkErrorSummary))
+        {
+            AppendError(chunkErrorSummary);
+        }
+    }
+
+    public void IncrementResumeAttempt(DateTime utcNow)
+    {
+        ResumeAttemptCount++;
+        Status = SyncStatus.Queued;
+        UpdatedAtUtc = utcNow;
+    }
+
+    public void CompleteRun(
+        DateTime completedAtUtc,
+        SyncStatus finalStatus,
+        string? errorMessage = null)
+    {
+        CompletedAtUtc = completedAtUtc;
+        UpdatedAtUtc = completedAtUtc;
+        Status = finalStatus;
+        CurrentChunkFromUtc = null;
+        CurrentChunkToUtc = null;
+
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            ErrorMessage = TruncateError(errorMessage);
+        }
+    }
+
+    public void MarkFailed(DateTime completedAtUtc, string errorMessage)
+    {
+        CompletedAtUtc = completedAtUtc;
+        UpdatedAtUtc = completedAtUtc;
+        Status = SyncStatus.Failed;
+        CurrentChunkFromUtc = null;
+        CurrentChunkToUtc = null;
+        AppendError(errorMessage);
+    }
 
     public void Complete(
         DateTime completedAtUtc,
@@ -42,10 +166,29 @@ public sealed class KsefSyncLog : Entity<Guid>
         string? errorMessage = null)
     {
         CompletedAtUtc = completedAtUtc;
+        UpdatedAtUtc = completedAtUtc;
         Status = status;
         FetchedCount = fetchedCount;
         ImportedCount = importedCount;
         SkippedDuplicateCount = skippedDuplicateCount;
-        ErrorMessage = errorMessage is { Length: > 2000 } ? errorMessage[..2000] : errorMessage;
+        ErrorMessage = errorMessage is null ? null : TruncateError(errorMessage);
     }
+
+    private void AppendError(string message)
+    {
+        var trimmed = message.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return;
+        }
+
+        var combined = string.IsNullOrWhiteSpace(ErrorMessage)
+            ? trimmed
+            : $"{ErrorMessage}; {trimmed}";
+
+        ErrorMessage = TruncateError(combined);
+    }
+
+    private static string TruncateError(string value) =>
+        value.Length > MaxErrorLength ? value[..MaxErrorLength] : value;
 }

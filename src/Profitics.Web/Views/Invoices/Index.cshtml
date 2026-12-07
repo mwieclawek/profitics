@@ -13,9 +13,23 @@
             Zarządzanie fakturami zakupowymi KSeF, kategoryzacją kosztów i dyscypliną płatniczą.
         </p>
     </div>
-    <a asp-controller="Uploads" asp-action="Index" class="btn btn-primary">
-        <i class="bi bi-cloud-upload me-1"></i>Importuj faktury XML
-    </a>
+    <div class="d-flex flex-wrap gap-2">
+        <a asp-action="CreateManual" class="btn btn-outline-primary">
+            <i class="bi bi-plus-circle me-1"></i>Dodaj koszt ręczny
+        </a>
+        <a asp-action="ExportCsv"
+           asp-route-status="@Model.Status"
+           asp-route-categoryId="@Model.CategoryId"
+           asp-route-searchTerm="@Model.SearchTerm"
+           asp-route-dateFrom="@dateFromIso"
+           asp-route-dateTo="@dateToIso"
+           class="btn btn-outline-success">
+            <i class="bi bi-filetype-csv me-1"></i>Eksportuj CSV
+        </a>
+        <a asp-controller="Uploads" asp-action="Index" class="btn btn-primary">
+            <i class="bi bi-cloud-upload me-1"></i>Importuj faktury XML
+        </a>
+    </div>
 </div>
 
 <!-- Filter Bar -->
@@ -109,7 +123,7 @@
                             </td>
                             <td>
                                 <div class="fw-medium">@inv.SupplierName</div>
-                                <div class="small text-muted gl-num">NIP: @inv.SupplierNip</div>
+                                <div class="small text-muted gl-num">@(string.IsNullOrWhiteSpace(inv.SupplierNip) ? "Brak NIP (koszt ręczny)" : $"NIP: {inv.SupplierNip}")</div>
                             </td>
                             <td class="gl-num">@PolishUiFormatter.FormatDate(inv.IssueDate)</td>
                             <td>
@@ -134,6 +148,12 @@
                             </td>
                             <td>
                                 <span class="badge @statusBadge.BadgeCss">@statusBadge.Label</span>
+                                @if (inv.PaymentMethod.HasValue)
+                                {
+                                    <div class="small text-muted mt-1" style="font-size: 0.72rem;">
+                                        @PolishUiFormatter.GetPaymentMethodLabel(inv.PaymentMethod)
+                                    </div>
+                                }
                             </td>
                             <td>
                                 <form asp-action="AssignCategory" method="post">
@@ -151,14 +171,20 @@
                                 </form>
                             </td>
                             <td class="text-end">
-                                <div class="d-flex justify-content-end flex-wrap gap-1">
+                                <div class="d-flex justify-content-end flex-wrap gap-1 align-items-center">
                                     @if (inv.PaymentStatus != PaymentStatus.Paid)
                                     {
-                                        <form asp-action="MarkAsPaid" method="post" class="d-inline">
+                                        <form asp-action="MarkAsPaid" method="post" class="d-inline-flex input-group input-group-sm" style="width: auto;">
                                             <input type="hidden" name="id" value="@inv.Id" />
                                             <input type="hidden" name="returnUrl" value="@currentReturnUrl" />
-                                            <button type="submit" class="btn btn-success btn-sm">
-                                                <i class="bi bi-check2 me-1"></i>Oznacz jako opłaconą
+                                            <select name="paymentMethod" class="form-select form-select-sm" style="max-width: 135px;" aria-label="Metoda płatności dla @inv.InvoiceNumber">
+                                                <option value="@PaymentMethod.BankTransfer">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.BankTransfer)</option>
+                                                <option value="@PaymentMethod.Cash">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Cash)</option>
+                                                <option value="@PaymentMethod.Card">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Card)</option>
+                                                <option value="@PaymentMethod.Other">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Other)</option>
+                                            </select>
+                                            <button type="submit" class="btn btn-success btn-sm" title="Oznacz jako opłaconą">
+                                                <i class="bi bi-check2 me-1"></i>Opłać
                                             </button>
                                         </form>
                                         <button type="button"
@@ -171,6 +197,9 @@
                                             Wpłata
                                         </button>
                                     }
+                                    <a asp-action="Pdf" asp-route-id="@inv.Id" target="_blank" rel="noopener noreferrer" class="btn btn-outline-dark btn-sm" title="Podgląd PDF">
+                                        <i class="bi bi-file-earmark-pdf"></i>
+                                    </a>
                                     <a asp-action="Details" asp-route-id="@inv.Id" class="btn btn-outline-secondary btn-sm">
                                         Szczegóły
                                     </a>
@@ -244,10 +273,19 @@
                         Faktura: <strong id="modalInvoiceNumber"></strong><br />
                         Pozostało do zapłaty: <strong id="modalRemainingLabel" class="text-danger"></strong>
                     </p>
-                    <div class="mb-2">
+                    <div class="mb-3">
                         <label for="modalAmountInput" class="form-label fw-semibold">Kwota wpłaty (PLN)</label>
                         <input id="modalAmountInput" type="text" name="amount" class="form-control" required placeholder="np. 500,00" />
                         <div class="form-text">Możesz użyć przecinka lub kropki jako separatora dziesiętnego.</div>
+                    </div>
+                    <div class="mb-2">
+                        <label for="modalPaymentMethod" class="form-label fw-semibold">Metoda płatności</label>
+                        <select id="modalPaymentMethod" name="paymentMethod" class="form-select">
+                            <option value="@PaymentMethod.BankTransfer">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.BankTransfer)</option>
+                            <option value="@PaymentMethod.Cash">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Cash)</option>
+                            <option value="@PaymentMethod.Card">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Card)</option>
+                            <option value="@PaymentMethod.Other">@PolishUiFormatter.GetPaymentMethodLabel(PaymentMethod.Other)</option>
+                        </select>
                     </div>
                 </div>
                 <div class="modal-footer">

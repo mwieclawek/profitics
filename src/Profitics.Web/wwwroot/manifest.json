@@ -1,0 +1,19 @@
+{
+  "name": "Profitics — Kontrola Kosztów HoReCa",
+  "short_name": "Profitics",
+  "description": "System kontroli kosztów HoReCa, obsługi faktur KSeF 2.0 i analityki sprzedaży GoPOS.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#0f172a",
+  "lang": "pl",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

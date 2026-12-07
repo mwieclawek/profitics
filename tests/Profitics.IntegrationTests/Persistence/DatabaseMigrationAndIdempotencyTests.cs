@@ -51,7 +51,7 @@ public sealed class DatabaseMigrationAndIdempotencyTests : IAsyncLifetime
             CostCategory.UnassignedCode);
 
         var seededKeywordRulesCount = await dbContext.CategorizationRules.CountAsync();
-        seededKeywordRulesCount.Should().Be(14);
+        seededKeywordRulesCount.Should().Be(0);
 
         var seededSalesRulesCount = await dbContext.SalesProductRules.CountAsync();
         seededSalesRulesCount.Should().Be(20);
@@ -140,10 +140,22 @@ public sealed class DatabaseMigrationAndIdempotencyTests : IAsyncLifetime
         var uploadHandler = scope.ServiceProvider
             .GetRequiredService<ICommandHandler<UploadInvoiceXmlCommand, ImportInvoiceResultDto>>();
 
-        // Create NIP rule for 9990000014 -> Kitchen; leave 9990000072 without NIP rule
+        // Create NIP rule for 9990000014 -> Kitchen and explicit keyword rules (clean startup has 0 rules)
         var nipRuleResult = await createRuleHandler.HandleAsync(
             new CreateCategorizationRuleCommand(RuleType.SupplierNip, "9990000014", CostCategory.KitchenId, 10));
         nipRuleResult.IsSuccess.Should().BeTrue();
+
+        var coffeeKeywordResult = await createRuleHandler.HandleAsync(
+            new CreateCategorizationRuleCommand(RuleType.ProductKeyword, "kawa", CostCategory.BarId, 20));
+        coffeeKeywordResult.IsSuccess.Should().BeTrue();
+
+        var beerKeywordResult = await createRuleHandler.HandleAsync(
+            new CreateCategorizationRuleCommand(RuleType.ProductKeyword, "piwo", CostCategory.BarId, 21));
+        beerKeywordResult.IsSuccess.Should().BeTrue();
+
+        var glovesKeywordResult = await createRuleHandler.HandleAsync(
+            new CreateCategorizationRuleCommand(RuleType.ProductKeyword, "rękawiczk", CostCategory.ChemicalsPackagingId, 30));
+        glovesKeywordResult.IsSuccess.Should().BeTrue();
 
         // Invoice 1: matches NIP rule (even though line contains "Kawa")
         var xmlNip = TestDataFactory.BuildKsefFa2Xml(

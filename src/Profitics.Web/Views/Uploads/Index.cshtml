@@ -12,11 +12,25 @@
     </div>
 
     <form asp-action="SyncKsef" method="post">
-        <button type="submit" class="btn btn-dark">
-            <i class="bi bi-arrow-repeat me-1"></i>Synchronizuj z KSeF 2.0
+        <button type="submit" class="btn btn-dark" @(Model.KsefStatus == KsefConnectionStatus.NotConfigured ? "disabled" : null)>
+            <i class="bi bi-arrow-repeat me-1"></i>Synchronizuj z KSeF
         </button>
     </form>
 </div>
+
+@if (Model.KsefStatus == KsefConnectionStatus.NotConfigured)
+{
+    <div class="alert alert-warning d-flex flex-wrap justify-content-between align-items-center gap-3 shadow-sm mb-4" role="alert">
+        <div>
+            <i class="bi bi-exclamation-triangle-fill me-2"></i>
+            <strong>Integracja KSeF nie jest jeszcze skonfigurowana.</strong>
+            Uzupełnij numer NIP firmy oraz token lub certyfikat w ustawieniach, aby uruchomić automatyczną lub ręczną synchronizację z KSeF.
+        </div>
+        <a asp-controller="Settings" asp-action="Ksef" class="btn btn-warning btn-sm fw-semibold">
+            <i class="bi bi-gear me-1"></i>Skonfiguruj KSeF
+        </a>
+    </div>
+}
 
 @if (Model.LastKsefSyncResult is not null)
 {
@@ -40,6 +54,11 @@
             <span class="badge @syncBadge.BadgeCss">@syncBadge.Label</span>
         </div>
     </div>
+}
+
+@if (Model.SyncPanel is not null)
+{
+    <partial name="_KsefSyncPanel" model="Model.SyncPanel" />
 }
 
 <div class="row g-4 mb-4">
@@ -217,57 +236,9 @@
     </div>
 </div>
 
-<!-- Logs & Batches Tables -->
+<!-- Sales Batches Table -->
 <div class="row g-4">
-    <div class="col-12 col-xl-6">
-        <div class="gl-card overflow-hidden h-100">
-            <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
-                <h2 class="h6 fw-semibold mb-0">Historia synchronizacji KSeF 2.0</h2>
-                <span class="small text-muted">Ostatnie 20</span>
-            </div>
-            @if (Model.SyncLogs.Count == 0)
-            {
-                <div class="text-center text-muted py-4 small">Brak zarejestrowanych synchronizacji KSeF.</div>
-            }
-            else
-            {
-                <div class="table-responsive">
-                    <table class="table table-sm gl-table-hover mb-0 small">
-                        <thead class="table-light">
-                            <tr>
-                                <th>Rozpoczęto</th>
-                                <th>Status</th>
-                                <th class="text-end">Pobrano</th>
-                                <th class="text-end">Nowe</th>
-                                <th class="text-end">Duplikaty</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach (var log in Model.SyncLogs)
-                            {
-                                var badge = PolishUiFormatter.GetSyncStatusBadge(log.Status);
-                                <tr>
-                                    <td class="gl-num">
-                                        @PolishUiFormatter.FormatWarsawDateTime(log.StartedAtUtc)
-                                        @if (!string.IsNullOrWhiteSpace(log.ErrorMessage))
-                                        {
-                                            <div class="text-danger">@log.ErrorMessage</div>
-                                        }
-                                    </td>
-                                    <td><span class="badge @badge.BadgeCss">@badge.Label</span></td>
-                                    <td class="text-end gl-num">@log.FetchedCount</td>
-                                    <td class="text-end gl-num fw-semibold">@log.ImportedCount</td>
-                                    <td class="text-end gl-num">@log.SkippedDuplicateCount</td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                </div>
-            }
-        </div>
-    </div>
-
-    <div class="col-12 col-xl-6">
+    <div class="col-12">
         <div class="gl-card overflow-hidden h-100">
             <div class="p-3 border-bottom bg-light d-flex justify-content-between align-items-center">
                 <h2 class="h6 fw-semibold mb-0">Ostatnie importy sprzedaży GoPOS</h2>

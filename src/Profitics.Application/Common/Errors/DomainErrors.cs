@@ -44,6 +44,48 @@ public static class DomainErrors
     {
         public static Error SyncFailed(string detail) =>
             new("KsefApi.SyncFailed", $"KSeF 2.0 synchronization failed: {detail}", ErrorType.ExternalService);
+
+        public static Error AuthenticationFailed(string detail) =>
+            new("KsefApi.AuthenticationFailed", $"KSeF 2.0 authentication failed: {detail}", ErrorType.ExternalService);
+
+        public static Error NotConfigured =>
+            new("KsefApi.NotConfigured", "KSeF integration is not configured yet. Configure NIP and credentials in Settings / KSeF first.", ErrorType.Validation);
+
+        public static Error SyncAlreadyRunning =>
+            new("KsefApi.SyncAlreadyRunning", "Synchronizacja KSeF jest już uruchomiona lub oczekuje w kolejce.", ErrorType.Conflict);
+
+        public static Error InvalidDateRange(string detail) =>
+            new("KsefApi.InvalidDateRange", detail, ErrorType.Validation);
+    }
+
+    public static class Auth
+    {
+        public static Error InvalidCredentials =>
+            new("Auth.InvalidCredentials", "Nieprawidłowy adres e-mail lub hasło.", ErrorType.Validation);
+
+        public static Error UserInactive =>
+            new("Auth.UserInactive", "Konto użytkownika jest nieaktywne.", ErrorType.Validation);
+
+        public static Error InvalidCurrentPassword =>
+            new("Auth.InvalidCurrentPassword", "Obecne hasło jest nieprawidłowe.", ErrorType.Validation);
+
+        public static Error WeakPassword =>
+            new("Auth.WeakPassword", "Nowe hasło musi mieć co najmniej 8 znaków.", ErrorType.Validation);
+
+        public static Error UserNotFound =>
+            new("Auth.UserNotFound", "Użytkownik nie istnieje.", ErrorType.NotFound);
+    }
+
+    public static class KsefConfig
+    {
+        public static Error NotFound =>
+            new("KsefConfig.NotFound", "Konfiguracja KSeF nie została jeszcze zapisana.", ErrorType.NotFound);
+
+        public static Error MissingToken =>
+            new("KsefConfig.MissingToken", "Wklej token autoryzacyjny KSeF.", ErrorType.Validation);
+
+        public static Error MissingCertificate =>
+            new("KsefConfig.MissingCertificate", "Prześlij plik certyfikatu (.p12 / .pfx) i podaj hasło.", ErrorType.Validation);
     }
 
     public static class Categorization

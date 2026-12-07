@@ -37,7 +37,7 @@ public sealed class MarkInvoiceAsPaidCommandHandler
         }
 
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-        var markResult = invoice.MarkAsPaid(utcNow);
+        var markResult = invoice.MarkAsPaid(utcNow, command.PaymentMethod);
         if (markResult.IsFailure)
         {
             return markResult.Error;
