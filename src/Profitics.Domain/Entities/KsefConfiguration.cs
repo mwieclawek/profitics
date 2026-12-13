@@ -188,11 +188,15 @@ public sealed class KsefConfiguration : Entity<int>
     /// </summary>
     public void AdvanceSyncCursor(DateTime candidateKsefTimestampUtc, DateTime utcNow)
     {
-        var normalizedCandidate = DateTime.SpecifyKind(candidateKsefTimestampUtc.ToUniversalTime(), DateTimeKind.Utc);
-        if (LastSyncedKsefTimestampUtc is null || normalizedCandidate > LastSyncedKsefTimestampUtc.Value)
+        var normalizedCandidate = PolishTimeHelper.EnsureUtc(candidateKsefTimestampUtc);
+        var current = LastSyncedKsefTimestampUtc.HasValue
+            ? PolishTimeHelper.EnsureUtc(LastSyncedKsefTimestampUtc.Value)
+            : (DateTime?)null;
+
+        if (current is null || normalizedCandidate > current.Value)
         {
             LastSyncedKsefTimestampUtc = normalizedCandidate;
-            UpdatedAtUtc = utcNow;
+            UpdatedAtUtc = PolishTimeHelper.EnsureUtc(utcNow);
         }
     }
 

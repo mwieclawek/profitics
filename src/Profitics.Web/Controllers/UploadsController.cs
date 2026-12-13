@@ -26,9 +26,9 @@ public sealed class UploadsController : Controller
     private readonly ICommandHandler<UploadInvoiceXmlCommand, ImportInvoiceResultDto> _singleXmlHandler;
     private readonly ICommandHandler<UploadInvoiceBatchCommand, BatchImportInvoicesResultDto> _batchXmlHandler;
     private readonly ICommandHandler<ImportGoPosCsvCommand, ImportSalesResultDto> _csvImportHandler;
-    private readonly ICommandHandler<SyncKsefInvoicesCommand, KsefSyncResultDto> _syncKsefHandler;
     private readonly ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto> _startBackfillHandler;
     private readonly ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto> _startIncrementalHandler;
+    private readonly ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto> _cancelSyncHandler;
     private readonly TimeProvider _timeProvider;
 
     public UploadsController(
@@ -39,9 +39,9 @@ public sealed class UploadsController : Controller
         ICommandHandler<UploadInvoiceXmlCommand, ImportInvoiceResultDto> singleXmlHandler,
         ICommandHandler<UploadInvoiceBatchCommand, BatchImportInvoicesResultDto> batchXmlHandler,
         ICommandHandler<ImportGoPosCsvCommand, ImportSalesResultDto> csvImportHandler,
-        ICommandHandler<SyncKsefInvoicesCommand, KsefSyncResultDto> syncKsefHandler,
         ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto> startBackfillHandler,
         ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto> startIncrementalHandler,
+        ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto> cancelSyncHandler,
         TimeProvider timeProvider)
     {
         _syncLogsHandler = syncLogsHandler;
@@ -51,9 +51,9 @@ public sealed class UploadsController : Controller
         _singleXmlHandler = singleXmlHandler;
         _batchXmlHandler = batchXmlHandler;
         _csvImportHandler = csvImportHandler;
-        _syncKsefHandler = syncKsefHandler;
         _startBackfillHandler = startBackfillHandler;
         _startIncrementalHandler = startIncrementalHandler;
+        _cancelSyncHandler = cancelSyncHandler;
         _timeProvider = timeProvider;
     }
 
@@ -280,35 +280,8 @@ public sealed class UploadsController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> SyncKsef(CancellationToken cancellationToken = default)
-    {
-        var result = await _syncKsefHandler.HandleAsync(new SyncKsefInvoicesCommand(), cancellationToken);
-        if (result.IsFailure)
-        {
-            TempData["ErrorMessage"] = $"Synchronizacja KSeF 2.0 nie powiodła się: {result.Error.Message}";
-            return RedirectToAction(nameof(Index));
-        }
-
-        var sync = result.Value;
-        StoreTempData(SyncResultTempDataKey, sync);
-
-        if (sync.Status == SyncStatus.Failed)
-        {
-            TempData["ErrorMessage"] = $"Synchronizacja KSeF 2.0 zakończona błędem: {sync.ErrorMessage}";
-        }
-        else if (sync.Status == SyncStatus.PartiallyFailed)
-        {
-            TempData["WarningMessage"] =
-                $"Synchronizacja KSeF częściowo udana: pobrano {sync.FetchedCount}, zaimportowano {sync.ImportedCount}, błędy {sync.FailedCount}.";
-        }
-        else
-        {
-            TempData["SuccessMessage"] =
-                $"Synchronizacja KSeF 2.0 zakończona sukcesem: pobrano {sync.FetchedCount}, zaimportowano {sync.ImportedCount}, duplikaty {sync.SkippedDuplicateCount}.";
-        }
-
-        return RedirectToAction(nameof(Index));
-    }
+    public Task<IActionResult> SyncKsef(CancellationToken cancellationToken = default) =>
+        CheckNow(cancellationToken);
 
     [HttpPost]
     [ValidateAntiForgeryToken]
@@ -356,6 +329,23 @@ public sealed class UploadsController : Controller
         else
         {
             TempData["SuccessMessage"] = "Uruchomiono sprawdzanie nowych faktur w KSeF.";
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> CancelSync(CancellationToken cancellationToken = default)
+    {
+        var result = await _cancelSyncHandler.HandleAsync(new CancelKsefSyncCommand(), cancellationToken);
+        if (result.IsFailure)
+        {
+            TempData["ErrorMessage"] = result.Error.Message;
+        }
+        else
+        {
+            TempData["WarningMessage"] = "Anulowano bieżącą synchronizację KSeF i odblokowano panel.";
         }
 
         return RedirectToAction(nameof(Index));

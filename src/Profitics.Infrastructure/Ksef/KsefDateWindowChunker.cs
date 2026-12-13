@@ -18,8 +18,8 @@ public static class KsefDateWindowChunker
             throw new ArgumentOutOfRangeException(nameof(maxDaysPerChunk), "Max days per chunk must be positive.");
         }
 
-        var normalizedFrom = DateTime.SpecifyKind(fromUtc.ToUniversalTime(), DateTimeKind.Utc);
-        var normalizedTo = DateTime.SpecifyKind(toUtc.ToUniversalTime(), DateTimeKind.Utc);
+        var normalizedFrom = Profitics.Domain.Common.PolishTimeHelper.EnsureUtc(fromUtc);
+        var normalizedTo = Profitics.Domain.Common.PolishTimeHelper.EnsureUtc(toUtc);
 
         if (normalizedFrom >= normalizedTo)
         {

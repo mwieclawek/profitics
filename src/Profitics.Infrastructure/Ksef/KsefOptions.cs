@@ -46,4 +46,22 @@ public sealed class KsefOptions
     /// Cron expression for the recurring Hangfire KSeF sync job.
     /// </summary>
     public string SyncCron { get; set; } = "*/15 * * * *";
+
+    /// <summary>
+    /// Date range filter mode for KSeF v2 metadata queries: "PermanentStorage" (default) or "Invoicing".
+    /// </summary>
+    public string QueryDateType { get; set; } = "PermanentStorage";
+
+    /// <summary>
+    /// Inactivity timeout in minutes after which stalled Queued/Running KSeF runs without heartbeat are failed.
+    /// </summary>
+    public int StaleRunTimeoutMinutes { get; set; } = 10;
+
+    public string GetEffectiveQueryDateType() =>
+        string.Equals(QueryDateType?.Trim(), "Invoicing", StringComparison.OrdinalIgnoreCase)
+            ? "Invoicing"
+            : "PermanentStorage";
+
+    public TimeSpan GetStaleRunTimeout() =>
+        TimeSpan.FromMinutes(Math.Max(2, StaleRunTimeoutMinutes));
 }

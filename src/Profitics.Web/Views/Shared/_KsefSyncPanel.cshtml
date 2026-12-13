@@ -51,9 +51,16 @@
                     }
                 </span>
             </div>
-            <span class="small gl-num fw-semibold" id="ksefProgressChunkText">
-                Okno @(status?.CompletedChunks ?? 0) / @(status?.TotalChunks ?? 0)
-            </span>
+            <div class="d-flex align-items-center gap-2">
+                <span class="small gl-num fw-semibold" id="ksefProgressChunkText">
+                    Okno @(status?.CompletedChunks ?? 0) / @(status?.TotalChunks ?? 0)
+                </span>
+                <form asp-controller="@Model.ReturnController" asp-action="CancelSync" method="post" class="d-inline" id="ksefCancelSyncForm">
+                    <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2" id="ksefCancelSyncBtn">
+                        <i class="bi bi-x-circle me-1"></i>Anuluj / Resetuj
+                    </button>
+                </form>
+            </div>
         </div>
 
         <div class="progress mb-2" style="height: 10px;">
@@ -366,6 +373,35 @@
         checkNowForm.addEventListener('submit', function (e) {
             e.preventDefault();
             triggerAsync('/api/ksef/sync/incremental', null);
+        });
+    }
+
+    const cancelForm = document.getElementById('ksefCancelSyncForm');
+    const cancelBtn = document.getElementById('ksefCancelSyncBtn');
+    if (cancelForm) {
+        cancelForm.addEventListener('submit', async function (e) {
+            e.preventDefault();
+            showAlert(null);
+            if (cancelBtn) cancelBtn.disabled = true;
+            try {
+                const resp = await fetch('/api/ksef/sync/cancel', {
+                    method: 'POST',
+                    credentials: 'same-origin'
+                });
+                const data = await resp.json().catch(() => null);
+                if (resp.ok && data) {
+                    stopPolling();
+                    renderStatus(data);
+                    await refreshLogs();
+                    showAlert('Bieżąca synchronizacja KSeF została anulowana i odblokowana.', 'alert-warning');
+                    return;
+                }
+                showAlert((data && data.detail) || 'Nie udało się anulować synchronizacji KSeF.', 'alert-danger');
+            } catch {
+                showAlert('Błąd komunikacji z serwerem podczas anulowania synchronizacji.', 'alert-danger');
+            } finally {
+                if (cancelBtn) cancelBtn.disabled = false;
+            }
         });
     }
 

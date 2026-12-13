@@ -67,13 +67,15 @@ public static class KsefStorageModuleExtensions
 
         services.AddSingleton<IKsefXmlParser, KsefXmlParser>();
         services.AddSingleton<KsefXadesSigner>();
+        services.AddTransient<KsefRetryHeartbeatHandler>();
 
-        services.AddHttpClient(KsefAuthTokenProvider.HttpClientName, client =>
+        var ksefAuthHttpBuilder = services.AddHttpClient(KsefAuthTokenProvider.HttpClientName, client =>
         {
             client.BaseAddress = new Uri(baseUrl);
             client.Timeout = TimeSpan.FromSeconds(30);
-        })
-        .AddStandardResilienceHandler(ConfigureKsefResilience);
+        });
+        ksefAuthHttpBuilder.AddStandardResilienceHandler(ConfigureKsefResilience);
+        ksefAuthHttpBuilder.AddHttpMessageHandler<KsefRetryHeartbeatHandler>();
 
         services.AddSingleton(sp => new KsefAuthTokenProvider(
             sp.GetRequiredService<IHttpClientFactory>(),
@@ -85,12 +87,13 @@ public static class KsefStorageModuleExtensions
             sp.GetRequiredService<IBlobStorageService>(),
             sp.GetRequiredService<ISecretProtector>()));
 
-        services.AddHttpClient<KsefHttpClient>(client =>
+        var ksefClientHttpBuilder = services.AddHttpClient<KsefHttpClient>(client =>
         {
             client.BaseAddress = new Uri(baseUrl);
             client.Timeout = TimeSpan.FromSeconds(30);
-        })
-        .AddStandardResilienceHandler(ConfigureKsefResilience);
+        });
+        ksefClientHttpBuilder.AddStandardResilienceHandler(ConfigureKsefResilience);
+        ksefClientHttpBuilder.AddHttpMessageHandler<KsefRetryHeartbeatHandler>();
 
         services.AddScoped<LocalKsefClient>();
         services.AddScoped<IKsefClient, DynamicKsefClient>();
@@ -112,6 +115,7 @@ public static class KsefStorageModuleExtensions
         services.AddScoped<ICommandHandler<SyncKsefInvoicesCommand, KsefSyncResultDto>, SyncKsefInvoicesCommandHandler>();
         services.AddScoped<ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto>, StartKsefBackfillCommandHandler>();
         services.AddScoped<ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto>, StartKsefIncrementalSyncCommandHandler>();
+        services.AddScoped<ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto>, CancelKsefSyncCommandHandler>();
         services.AddScoped<IQueryHandler<GetKsefSyncStatusQuery, KsefSyncStatusDto>, GetKsefSyncStatusQueryHandler>();
         services.AddScoped<IQueryHandler<GetKsefSyncLogsQuery, IReadOnlyList<KsefSyncLogDto>>, GetKsefSyncLogsQueryHandler>();
 
@@ -175,6 +179,11 @@ public static class KsefStorageModuleExtensions
             }
 
             return ValueTask.FromResult<TimeSpan?>(null);
+        };
+
+        options.Retry.OnRetry = async args =>
+        {
+            await KsefSyncHeartbeatContext.BeatAsync(args.Context.CancellationToken);
         };
     }
 

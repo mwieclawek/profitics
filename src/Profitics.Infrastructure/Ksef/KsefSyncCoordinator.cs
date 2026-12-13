@@ -25,6 +25,7 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
 
     private readonly Channel<KsefSyncWorkItem> _channel;
     private readonly SemaphoreSlim _singleFlightLock = new(1, 1);
+    private readonly SemaphoreSlim _heartbeatLock = new(1, 1);
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly TimeProvider _timeProvider;
     private readonly KsefOptions _options;
@@ -32,6 +33,10 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
     private readonly object _snapshotGate = new();
 
     private KsefSyncStatusDto? _liveSnapshot;
+    private DateTime _liveSnapshotUpdatedAtUtc;
+    private Guid? _activeExecutingRunId;
+    private CancellationTokenSource? _activeRunCts;
+    private readonly HashSet<Guid> _userCancelledRunIds = [];
 
     public KsefSyncCoordinator(
         IServiceScopeFactory scopeFactory,
@@ -60,8 +65,8 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         CancellationToken cancellationToken = default)
     {
         var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-        var normalizedFrom = DateTime.SpecifyKind(fromUtc.ToUniversalTime(), DateTimeKind.Utc);
-        var normalizedTo = DateTime.SpecifyKind(toUtc.ToUniversalTime(), DateTimeKind.Utc);
+        var normalizedFrom = PolishTimeHelper.EnsureUtc(fromUtc);
+        var normalizedTo = PolishTimeHelper.EnsureUtc(toUtc);
 
         if (normalizedFrom >= normalizedTo)
         {
@@ -103,6 +108,68 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         return await EnqueueRunInternalAsync(KsefSyncMode.Incremental, fromUtc, toUtc, cancellationToken);
     }
 
+    public async Task<Result<KsefSyncStatusDto>> CancelActiveRunAsync(
+        CancellationToken cancellationToken = default)
+    {
+        CancellationTokenSource? ctsToCancel;
+        Guid? activeRunId;
+
+        lock (_snapshotGate)
+        {
+            ctsToCancel = _activeRunCts;
+            activeRunId = _activeExecutingRunId;
+            if (activeRunId.HasValue)
+            {
+                _userCancelledRunIds.Add(activeRunId.Value);
+            }
+
+            _liveSnapshot = null;
+        }
+
+        if (ctsToCancel is not null)
+        {
+            try
+            {
+                ctsToCancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            var unfinished = await syncLogRepo.GetUnfinishedRunsAsync(cancellationToken);
+            if (unfinished.Count > 0)
+            {
+                var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+                lock (_snapshotGate)
+                {
+                    foreach (var run in unfinished)
+                    {
+                        _userCancelledRunIds.Add(run.Id);
+                    }
+                }
+
+                foreach (var run in unfinished)
+                {
+                    run.MarkCancelled(utcNow, "Synchronizacja została anulowana przez użytkownika.");
+                }
+
+                await unitOfWork.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation(
+                    "Cancelled {Count} active/queued KSeF sync run(s) upon user request.",
+                    unfinished.Count);
+            }
+        }
+
+        return Result.Success(await GetStatusAsync(cancellationToken));
+    }
+
     public async Task TryRunScheduledIncrementalAsync(CancellationToken cancellationToken = default)
     {
         if (!await _singleFlightLock.WaitAsync(0, cancellationToken))
@@ -113,6 +180,8 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
 
         try
         {
+            await CleanupStaleRunsAsync(cancellationToken);
+
             await using var scope = _scopeFactory.CreateAsyncScope();
             var configRepo = scope.ServiceProvider.GetRequiredService<IKsefConfigurationRepository>();
             var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
@@ -144,15 +213,38 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
 
             UpdateLiveSnapshot(log, config.LastSyncedKsefTimestampUtc, isRunning: true);
 
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            RegisterActiveExecution(log.Id, linkedCts);
+
             try
             {
                 await engine.ExecuteRunAsync(
                     log.Id,
                     updatedLog => UpdateLiveSnapshot(updatedLog, config.LastSyncedKsefTimestampUtc, isRunning: updatedLog.Status is SyncStatus.Queued or SyncStatus.Running),
-                    cancellationToken);
+                    linkedCts.Token,
+                    ct => TouchRunHeartbeatAsync(log.Id, ct));
+            }
+            catch (OperationCanceledException)
+            {
+                if (ConsumeUserCancellation(log.Id))
+                {
+                    _logger.LogInformation("Scheduled KSeF sync run {SyncLogId} cancelled by user.", log.Id);
+                    await MarkRunCancelledSafelyAsync(log.Id, "Synchronizacja została anulowana przez użytkownika.");
+                }
+                else
+                {
+                    _logger.LogWarning("Scheduled KSeF sync run {SyncLogId} was interrupted before completion.", log.Id);
+                    await MarkRunFailedSafelyAsync(log.Id, "Synchronizacja przyrostowa została przerwana przed zakończeniem.");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Unhandled exception while executing scheduled KSeF sync run {SyncLogId}.", log.Id);
+                await MarkRunFailedSafelyAsync(log.Id, ex.Message);
             }
             finally
             {
+                UnregisterActiveExecution(log.Id, linkedCts);
                 ClearLiveSnapshot();
             }
         }
@@ -164,13 +256,19 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
 
     public async Task<KsefSyncStatusDto> GetStatusAsync(CancellationToken cancellationToken = default)
     {
+        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+        var staleTimeout = _options.GetStaleRunTimeout();
+
         lock (_snapshotGate)
         {
-            if (_liveSnapshot is { IsRunning: true })
+            if (_liveSnapshot is { IsRunning: true }
+                && (utcNow - _liveSnapshotUpdatedAtUtc) <= staleTimeout)
             {
                 return _liveSnapshot;
             }
         }
+
+        await CleanupStaleRunsAsync(cancellationToken);
 
         await using var scope = _scopeFactory.CreateAsyncScope();
         var configRepo = scope.ServiceProvider.GetRequiredService<IKsefConfigurationRepository>();
@@ -227,21 +325,47 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
     internal async Task ExecuteQueuedItemAsync(Guid syncLogId, CancellationToken cancellationToken)
     {
         await _singleFlightLock.WaitAsync(cancellationToken);
+        CancellationTokenSource? linkedCts = null;
+
         try
         {
+            if (ConsumeUserCancellation(syncLogId))
+            {
+                await MarkRunCancelledSafelyAsync(syncLogId, "Synchronizacja została anulowana przez użytkownika.");
+                return;
+            }
+
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            RegisterActiveExecution(syncLogId, linkedCts);
+
             await using var scope = _scopeFactory.CreateAsyncScope();
             var engine = scope.ServiceProvider.GetRequiredService<KsefSyncEngine>();
             var configRepo = scope.ServiceProvider.GetRequiredService<IKsefConfigurationRepository>();
-            var config = await configRepo.GetAsync(cancellationToken);
+            var config = await configRepo.GetAsync(linkedCts.Token);
 
             await engine.ExecuteRunAsync(
                 syncLogId,
                 updatedLog => UpdateLiveSnapshot(updatedLog, config?.LastSyncedKsefTimestampUtc, isRunning: updatedLog.Status is SyncStatus.Queued or SyncStatus.Running),
-                cancellationToken);
+                linkedCts.Token,
+                ct => TouchRunHeartbeatAsync(syncLogId, ct));
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            _logger.LogInformation("KSeF sync worker cancelled while executing run {SyncLogId}.", syncLogId);
+            if (ConsumeUserCancellation(syncLogId))
+            {
+                _logger.LogInformation("KSeF sync worker run {SyncLogId} cancelled by user.", syncLogId);
+                await MarkRunCancelledSafelyAsync(syncLogId, "Synchronizacja została anulowana przez użytkownika.");
+            }
+            else if (cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("KSeF sync worker cancelled while executing run {SyncLogId}.", syncLogId);
+                await MarkRunFailedSafelyAsync(syncLogId, "Synchronizacja została przerwana przez zatrzymanie aplikacji.");
+            }
+            else
+            {
+                _logger.LogWarning("KSeF sync worker run {SyncLogId} timed out or cancelled unexpectedly.", syncLogId);
+                await MarkRunFailedSafelyAsync(syncLogId, "Synchronizacja została przerwana przed zakończeniem.");
+            }
         }
         catch (Exception ex)
         {
@@ -250,6 +374,8 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         }
         finally
         {
+            UnregisterActiveExecution(syncLogId, linkedCts);
+            linkedCts?.Dispose();
             ClearLiveSnapshot();
             _singleFlightLock.Release();
         }
@@ -264,9 +390,13 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         DateTime toUtc,
         CancellationToken cancellationToken)
     {
+        var checkNowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        var staleTimeout = _options.GetStaleRunTimeout();
+
         lock (_snapshotGate)
         {
-            if (_liveSnapshot is { IsRunning: true })
+            if (_liveSnapshot is { IsRunning: true }
+                && (checkNowUtc - _liveSnapshotUpdatedAtUtc) <= staleTimeout)
             {
                 return DomainErrors.KsefApi.SyncAlreadyRunning;
             }
@@ -276,6 +406,8 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         {
             return DomainErrors.KsefApi.SyncAlreadyRunning;
         }
+
+        await CleanupStaleRunsAsync(cancellationToken);
 
         await using var scope = _scopeFactory.CreateAsyncScope();
         var configRepo = scope.ServiceProvider.GetRequiredService<IKsefConfigurationRepository>();
@@ -321,13 +453,13 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
             : DefaultIncrementalOverlapMinutes;
 
         var fromUtc = config.LastSyncedKsefTimestampUtc.HasValue
-            ? config.LastSyncedKsefTimestampUtc.Value.AddMinutes(-overlapMinutes)
-            : utcNow.AddDays(-DefaultInitialLookbackDays).AddMinutes(-overlapMinutes);
+            ? PolishTimeHelper.EnsureUtc(config.LastSyncedKsefTimestampUtc.Value).AddMinutes(-overlapMinutes)
+            : utcNow.AddDays(-DefaultInitialLookbackDays);
 
         return (fromUtc, utcNow);
     }
 
-    private async Task MarkRunFailedSafelyAsync(Guid syncLogId, string errorMessage)
+    internal async Task MarkRunFailedSafelyAsync(Guid syncLogId, string errorMessage)
     {
         try
         {
@@ -348,10 +480,200 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         }
     }
 
+    private async Task MarkRunCancelledSafelyAsync(Guid syncLogId, string reason)
+    {
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            var log = await syncLogRepo.GetByIdAsync(syncLogId, CancellationToken.None);
+            if (log is not null && log.Status is SyncStatus.Queued or SyncStatus.Running)
+            {
+                log.MarkCancelled(_timeProvider.GetUtcNow().UtcDateTime, reason);
+                await unitOfWork.SaveChangesAsync(CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to mark KSeF sync run {SyncLogId} as Cancelled.", syncLogId);
+        }
+    }
+
+    private async Task TouchRunHeartbeatAsync(Guid syncLogId, CancellationToken cancellationToken)
+    {
+        if (!await _heartbeatLock.WaitAsync(0, cancellationToken))
+        {
+            return;
+        }
+
+        try
+        {
+            var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+            lock (_snapshotGate)
+            {
+                if (_activeExecutingRunId == syncLogId)
+                {
+                    _liveSnapshotUpdatedAtUtc = utcNow;
+                }
+            }
+
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            var log = await syncLogRepo.GetByIdAsync(syncLogId, CancellationToken.None);
+            if (log is not null && log.Status is SyncStatus.Queued or SyncStatus.Running)
+            {
+                log.TouchProgress(utcNow);
+                await unitOfWork.SaveChangesAsync(CancellationToken.None);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed updating KSeF sync heartbeat for run {SyncLogId}.", syncLogId);
+        }
+        finally
+        {
+            _heartbeatLock.Release();
+        }
+    }
+
+    private async Task CleanupStaleRunsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var staleTimeout = _options.GetStaleRunTimeout();
+            var staleMinutes = Math.Max(2, _options.StaleRunTimeoutMinutes);
+            var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            var unfinished = await syncLogRepo.GetUnfinishedRunsAsync(cancellationToken);
+            if (unfinished.Count == 0)
+            {
+                return;
+            }
+
+            CancellationTokenSource? staleCtsToCancel = null;
+            var cleanedIds = new List<Guid>();
+
+            foreach (var run in unfinished)
+            {
+                var lastProgressUtc = PolishTimeHelper.EnsureUtc(run.UpdatedAtUtc);
+                if ((utcNow - lastProgressUtc) <= staleTimeout)
+                {
+                    continue;
+                }
+
+                run.MarkFailed(
+                    utcNow,
+                    $"Synchronizacja wygasła po przekroczeniu limitu bezczynności ({staleMinutes} min) i została automatycznie zresetowana.");
+                cleanedIds.Add(run.Id);
+
+                lock (_snapshotGate)
+                {
+                    if (_activeExecutingRunId == run.Id && _activeRunCts is not null)
+                    {
+                        staleCtsToCancel = _activeRunCts;
+                    }
+                }
+            }
+
+            if (cleanedIds.Count > 0)
+            {
+                await unitOfWork.SaveChangesAsync(cancellationToken);
+
+                if (staleCtsToCancel is not null)
+                {
+                    try
+                    {
+                        staleCtsToCancel.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+
+                lock (_snapshotGate)
+                {
+                    if (_liveSnapshot?.ActiveRunId is { } liveId && cleanedIds.Contains(liveId))
+                    {
+                        _liveSnapshot = null;
+                    }
+                }
+
+                _logger.LogWarning(
+                    "Stale-run watchdog reset {Count} abandoned KSeF sync run(s) exceeding {TimeoutMinutes} min inactivity: {RunIds}.",
+                    cleanedIds.Count,
+                    staleMinutes,
+                    string.Join(", ", cleanedIds));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed running stale KSeF sync watchdog check.");
+        }
+    }
+
+    private void RegisterActiveExecution(Guid syncLogId, CancellationTokenSource cts)
+    {
+        lock (_snapshotGate)
+        {
+            _activeExecutingRunId = syncLogId;
+            _activeRunCts = cts;
+            _liveSnapshotUpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        }
+    }
+
+    private void UnregisterActiveExecution(Guid syncLogId, CancellationTokenSource? cts)
+    {
+        lock (_snapshotGate)
+        {
+            if (_activeExecutingRunId == syncLogId)
+            {
+                _activeExecutingRunId = null;
+            }
+
+            if (ReferenceEquals(_activeRunCts, cts))
+            {
+                _activeRunCts = null;
+            }
+
+            _userCancelledRunIds.Remove(syncLogId);
+        }
+    }
+
+    private bool ConsumeUserCancellation(Guid syncLogId)
+    {
+        lock (_snapshotGate)
+        {
+            return _userCancelledRunIds.Remove(syncLogId);
+        }
+    }
+
     private void UpdateLiveSnapshot(KsefSyncLog log, DateTime? cursorUtc, bool isRunning)
     {
         lock (_snapshotGate)
         {
+            if (_userCancelledRunIds.Contains(log.Id))
+            {
+                _liveSnapshot = null;
+                return;
+            }
+
+            _liveSnapshotUpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
             _liveSnapshot = new KsefSyncStatusDto(
                 IsRunning: isRunning,
                 ActiveRunId: isRunning ? log.Id : null,
@@ -382,5 +704,9 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         }
     }
 
-    public void Dispose() => _singleFlightLock.Dispose();
+    public void Dispose()
+    {
+        _singleFlightLock.Dispose();
+        _heartbeatLock.Dispose();
+    }
 }

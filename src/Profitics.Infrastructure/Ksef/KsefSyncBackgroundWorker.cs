@@ -35,7 +35,22 @@ public sealed class KsefSyncBackgroundWorker : BackgroundService
 
         await foreach (var workItem in _coordinator.Reader.ReadAllAsync(stoppingToken))
         {
-            await _coordinator.ExecuteQueuedItemAsync(workItem.SyncLogId, stoppingToken);
+            try
+            {
+                await _coordinator.ExecuteQueuedItemAsync(workItem.SyncLogId, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Unexpected error escaping KSeF queued execution for run {SyncLogId}; keeping worker loop alive.",
+                    workItem.SyncLogId);
+                await _coordinator.MarkRunFailedSafelyAsync(workItem.SyncLogId, ex.Message);
+            }
         }
     }
 
@@ -68,6 +83,14 @@ public sealed class KsefSyncBackgroundWorker : BackgroundService
             {
                 return;
             }
+
+            var queuedCount = unfinished.Count(x => x.Status == SyncStatus.Queued);
+            var runningCount = unfinished.Count(x => x.Status == SyncStatus.Running);
+            _logger.LogInformation(
+                "Recovering {Total} unfinished KSeF sync run(s) on startup (Queued={Queued}, Running={Running}).",
+                unfinished.Count,
+                queuedCount,
+                runningCount);
 
             var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
             var toRequeue = new List<Guid>();

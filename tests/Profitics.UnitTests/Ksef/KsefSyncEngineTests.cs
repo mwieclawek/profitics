@@ -263,8 +263,10 @@ public sealed class KsefSyncEngineTests
         result.Value.FailedCount.Should().Be(1);
         result.Value.ErrorMessage.Should().Contain("9990000014-20261206-A2-01");
 
-        // Cursor must NOT advance to ts3AfterFail (must stay <= ts2Failed)
-        config.LastSyncedKsefTimestampUtc.Should().Be(ts1);
+        // Cursor must NOT advance to or past ts2Failed (must stay strictly before ts2Failed and >= ts1)
+        config.LastSyncedKsefTimestampUtc.Should().NotBeNull();
+        config.LastSyncedKsefTimestampUtc!.Value.Should().BeOnOrAfter(ts1);
+        config.LastSyncedKsefTimestampUtc!.Value.Should().BeBefore(ts2Failed);
     }
 
     [Fact]

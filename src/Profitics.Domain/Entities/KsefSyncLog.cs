@@ -79,25 +79,25 @@ public sealed class KsefSyncLog : Entity<Guid>
         DateTime utcNow) =>
         new(
             Guid.NewGuid(),
-            utcNow,
+            PolishTimeHelper.EnsureUtc(utcNow),
             SyncStatus.Queued,
             mode,
-            DateTime.SpecifyKind(requestedFromUtc.ToUniversalTime(), DateTimeKind.Utc),
-            DateTime.SpecifyKind(requestedToUtc.ToUniversalTime(), DateTimeKind.Utc),
+            PolishTimeHelper.EnsureUtc(requestedFromUtc),
+            PolishTimeHelper.EnsureUtc(requestedToUtc),
             Math.Max(0, totalChunks));
 
     public void MarkRunning(DateTime utcNow)
     {
         Status = SyncStatus.Running;
-        UpdatedAtUtc = utcNow;
+        UpdatedAtUtc = PolishTimeHelper.EnsureUtc(utcNow);
     }
 
     public void BeginChunk(DateTime chunkFromUtc, DateTime chunkToUtc, DateTime utcNow)
     {
         Status = SyncStatus.Running;
-        CurrentChunkFromUtc = DateTime.SpecifyKind(chunkFromUtc.ToUniversalTime(), DateTimeKind.Utc);
-        CurrentChunkToUtc = DateTime.SpecifyKind(chunkToUtc.ToUniversalTime(), DateTimeKind.Utc);
-        UpdatedAtUtc = utcNow;
+        CurrentChunkFromUtc = PolishTimeHelper.EnsureUtc(chunkFromUtc);
+        CurrentChunkToUtc = PolishTimeHelper.EnsureUtc(chunkToUtc);
+        UpdatedAtUtc = PolishTimeHelper.EnsureUtc(utcNow);
     }
 
     public void RecordChunkCheckpoint(
@@ -109,13 +109,13 @@ public sealed class KsefSyncLog : Entity<Guid>
         string? chunkErrorSummary,
         DateTime utcNow)
     {
-        LastCompletedChunkEndUtc = DateTime.SpecifyKind(chunkEndUtc.ToUniversalTime(), DateTimeKind.Utc);
+        LastCompletedChunkEndUtc = PolishTimeHelper.EnsureUtc(chunkEndUtc);
         CompletedChunks++;
         FetchedCount += Math.Max(0, fetchedDelta);
         ImportedCount += Math.Max(0, importedDelta);
         SkippedDuplicateCount += Math.Max(0, skippedDuplicateDelta);
         FailedCount += Math.Max(0, failedDelta);
-        UpdatedAtUtc = utcNow;
+        UpdatedAtUtc = PolishTimeHelper.EnsureUtc(utcNow);
 
         if (!string.IsNullOrWhiteSpace(chunkErrorSummary))
         {
@@ -123,11 +123,16 @@ public sealed class KsefSyncLog : Entity<Guid>
         }
     }
 
+    public void TouchProgress(DateTime utcNow)
+    {
+        UpdatedAtUtc = PolishTimeHelper.EnsureUtc(utcNow);
+    }
+
     public void IncrementResumeAttempt(DateTime utcNow)
     {
         ResumeAttemptCount++;
         Status = SyncStatus.Queued;
-        UpdatedAtUtc = utcNow;
+        UpdatedAtUtc = PolishTimeHelper.EnsureUtc(utcNow);
     }
 
     public void CompleteRun(
@@ -135,8 +140,9 @@ public sealed class KsefSyncLog : Entity<Guid>
         SyncStatus finalStatus,
         string? errorMessage = null)
     {
-        CompletedAtUtc = completedAtUtc;
-        UpdatedAtUtc = completedAtUtc;
+        var normalizedCompletedAtUtc = PolishTimeHelper.EnsureUtc(completedAtUtc);
+        CompletedAtUtc = normalizedCompletedAtUtc;
+        UpdatedAtUtc = normalizedCompletedAtUtc;
         Status = finalStatus;
         CurrentChunkFromUtc = null;
         CurrentChunkToUtc = null;
@@ -149,12 +155,24 @@ public sealed class KsefSyncLog : Entity<Guid>
 
     public void MarkFailed(DateTime completedAtUtc, string errorMessage)
     {
-        CompletedAtUtc = completedAtUtc;
-        UpdatedAtUtc = completedAtUtc;
+        var normalizedCompletedAtUtc = PolishTimeHelper.EnsureUtc(completedAtUtc);
+        CompletedAtUtc = normalizedCompletedAtUtc;
+        UpdatedAtUtc = normalizedCompletedAtUtc;
         Status = SyncStatus.Failed;
         CurrentChunkFromUtc = null;
         CurrentChunkToUtc = null;
         AppendError(errorMessage);
+    }
+
+    public void MarkCancelled(DateTime completedAtUtc, string reason)
+    {
+        var normalizedCompletedAtUtc = PolishTimeHelper.EnsureUtc(completedAtUtc);
+        CompletedAtUtc = normalizedCompletedAtUtc;
+        UpdatedAtUtc = normalizedCompletedAtUtc;
+        Status = SyncStatus.Cancelled;
+        CurrentChunkFromUtc = null;
+        CurrentChunkToUtc = null;
+        AppendError(reason);
     }
 
     public void Complete(
@@ -165,8 +183,9 @@ public sealed class KsefSyncLog : Entity<Guid>
         int skippedDuplicateCount,
         string? errorMessage = null)
     {
-        CompletedAtUtc = completedAtUtc;
-        UpdatedAtUtc = completedAtUtc;
+        var normalizedCompletedAtUtc = PolishTimeHelper.EnsureUtc(completedAtUtc);
+        CompletedAtUtc = normalizedCompletedAtUtc;
+        UpdatedAtUtc = normalizedCompletedAtUtc;
         Status = status;
         FetchedCount = fetchedCount;
         ImportedCount = importedCount;

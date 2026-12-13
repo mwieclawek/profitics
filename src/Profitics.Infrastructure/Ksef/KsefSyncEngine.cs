@@ -52,12 +52,25 @@ public sealed class KsefSyncEngine
     public async Task<Result<KsefSyncLogDto>> ExecuteRunAsync(
         Guid syncLogId,
         Action<KsefSyncLog>? onProgressChanged = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task>? onHeartbeat = null)
     {
+        using var heartbeatScope = KsefSyncHeartbeatContext.Push(onHeartbeat);
+
         var log = await _syncLogRepository.GetByIdAsync(syncLogId, cancellationToken);
         if (log is null)
         {
             return new Error("KsefSync.LogNotFound", $"Sync run '{syncLogId}' was not found.", ErrorType.NotFound);
+        }
+
+        if (log.Status is not (SyncStatus.Queued or SyncStatus.Running))
+        {
+            _logger.LogInformation(
+                "Skipping KSeF sync run {SyncLogId} because its status is already {Status}.",
+                log.Id,
+                log.Status);
+            onProgressChanged?.Invoke(log);
+            return Result.Success(ToDto(log));
         }
 
         var config = await _configRepository.GetAsync(cancellationToken);
@@ -156,9 +169,15 @@ public sealed class KsefSyncEngine
                 }
 
                 // Sequential EF Core persistence to protect AppDbContext thread safety and isolate item errors.
+                var processedSinceHeartbeat = 0;
                 foreach (var downloaded in downloadResults)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    processedSinceHeartbeat++;
+                    if (processedSinceHeartbeat % 10 == 0)
+                    {
+                        await KsefSyncHeartbeatContext.BeatAsync(cancellationToken);
+                    }
 
                     if (downloaded.XmlResult.IsFailure)
                     {
@@ -199,6 +218,8 @@ public sealed class KsefSyncEngine
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             var checkpointUtc = _timeProvider.GetUtcNow().UtcDateTime;
             var chunkErrorSummary = chunkErrors.Count > 0 ? string.Join("; ", chunkErrors) : null;
 
@@ -225,6 +246,8 @@ public sealed class KsefSyncEngine
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             onProgressChanged?.Invoke(log);
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         var completedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         var finalStatus = log.FailedCount == 0
@@ -257,23 +280,34 @@ public sealed class KsefSyncEngine
         int maxConcurrency,
         CancellationToken cancellationToken)
     {
+        var results = new List<DownloadedXmlItem>(missingItems.Count);
+        var batchSize = Math.Max(maxConcurrency * 4, 8);
         using var gate = new SemaphoreSlim(maxConcurrency, maxConcurrency);
-        var tasks = missingItems.Select(async item =>
-        {
-            await gate.WaitAsync(cancellationToken);
-            try
-            {
-                var xmlResult = await _ksefClient.DownloadInvoiceXmlAsync(item.KsefNumber, cancellationToken);
-                return new DownloadedXmlItem(item, xmlResult);
-            }
-            finally
-            {
-                gate.Release();
-            }
-        });
 
-        var results = await Task.WhenAll(tasks);
-        return results.ToList();
+        foreach (var batch in missingItems.Chunk(batchSize))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var tasks = batch.Select(async item =>
+            {
+                await gate.WaitAsync(cancellationToken);
+                try
+                {
+                    var xmlResult = await _ksefClient.DownloadInvoiceXmlAsync(item.KsefNumber, cancellationToken);
+                    return new DownloadedXmlItem(item, xmlResult);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            });
+
+            var batchResults = await Task.WhenAll(tasks);
+            results.AddRange(batchResults);
+            await KsefSyncHeartbeatContext.BeatAsync(cancellationToken);
+        }
+
+        return results;
     }
 
     private static void UpdateCursorAfterChunk(

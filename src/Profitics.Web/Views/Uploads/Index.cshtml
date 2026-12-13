@@ -10,12 +10,6 @@
             Ręczne wgrywanie e-faktur FA(2)/FA(3), raportów sprzedaży GoPOS oraz synchronizacja z bramką KSeF 2.0.
         </p>
     </div>
-
-    <form asp-action="SyncKsef" method="post">
-        <button type="submit" class="btn btn-dark" @(Model.KsefStatus == KsefConnectionStatus.NotConfigured ? "disabled" : null)>
-            <i class="bi bi-arrow-repeat me-1"></i>Synchronizuj z KSeF
-        </button>
-    </form>
 </div>
 
 @if (Model.KsefStatus == KsefConnectionStatus.NotConfigured)

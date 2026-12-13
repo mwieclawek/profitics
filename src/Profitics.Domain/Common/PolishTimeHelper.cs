@@ -20,6 +20,13 @@ public static class PolishTimeHelper
         return TimeZoneInfo.ConvertTimeToUtc(unspecified, WarsawTimeZone);
     }
 
+    public static DateTime EnsureUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+    };
+
     private static TimeZoneInfo ResolveWarsawTimeZone()
     {
         try

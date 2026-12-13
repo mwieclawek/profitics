@@ -52,6 +52,7 @@ public sealed class KsefSyncLogRepository : IKsefSyncLogRepository
                         || x.Status == SyncStatus.Failed
                         || x.Status == SyncStatus.Cancelled)
             .OrderByDescending(x => x.CompletedAtUtc ?? x.StartedAtUtc)
+            .ThenByDescending(x => x.StartedAtUtc)
             .Select(x => new KsefSyncLogDto(
                 x.Id,
                 x.StartedAtUtc,

@@ -73,6 +73,16 @@ public sealed class KsefSyncApiController : ControllerBase
         return AcceptedAtAction(nameof(GetStatus), result.Value);
     }
 
+    [HttpPost("cancel")]
+    [ProducesResponseType(typeof(KsefSyncStatusDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CancelSync(
+        [FromServices] ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto> handler,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await handler.HandleAsync(new CancelKsefSyncCommand(), cancellationToken);
+        return result.ToActionResult(this);
+    }
+
     [HttpGet("logs")]
     [ProducesResponseType(typeof(IReadOnlyList<KsefSyncLogDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetLogs(

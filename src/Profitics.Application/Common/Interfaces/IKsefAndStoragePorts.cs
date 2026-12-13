@@ -43,6 +43,9 @@ public interface IKsefSyncCoordinator
     Task<Result<KsefSyncStatusDto>> EnqueueIncrementalAsync(
         CancellationToken cancellationToken = default);
 
+    Task<Result<KsefSyncStatusDto>> CancelActiveRunAsync(
+        CancellationToken cancellationToken = default);
+
     Task TryRunScheduledIncrementalAsync(CancellationToken cancellationToken = default);
 
     Task<KsefSyncStatusDto> GetStatusAsync(CancellationToken cancellationToken = default);

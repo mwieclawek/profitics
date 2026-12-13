@@ -34,6 +34,9 @@ public sealed record StartKsefBackfillCommand(
 public sealed record StartKsefIncrementalSyncCommand
     : ICommand<KsefSyncStatusDto>;
 
+public sealed record CancelKsefSyncCommand
+    : ICommand<KsefSyncStatusDto>;
+
 public sealed record GetKsefSyncStatusQuery
     : IQuery<KsefSyncStatusDto>;
 

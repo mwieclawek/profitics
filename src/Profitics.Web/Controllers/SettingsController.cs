@@ -22,6 +22,7 @@ public sealed class SettingsController : Controller
     private readonly IQueryHandler<GetKsefSyncLogsQuery, IReadOnlyList<KsefSyncLogDto>> _syncLogsHandler;
     private readonly ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto> _startBackfillHandler;
     private readonly ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto> _startIncrementalHandler;
+    private readonly ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto> _cancelSyncHandler;
     private readonly TimeProvider _timeProvider;
 
     public SettingsController(
@@ -32,6 +33,7 @@ public sealed class SettingsController : Controller
         IQueryHandler<GetKsefSyncLogsQuery, IReadOnlyList<KsefSyncLogDto>> syncLogsHandler,
         ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto> startBackfillHandler,
         ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto> startIncrementalHandler,
+        ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto> cancelSyncHandler,
         TimeProvider timeProvider)
     {
         _getConfigHandler = getConfigHandler;
@@ -41,6 +43,7 @@ public sealed class SettingsController : Controller
         _syncLogsHandler = syncLogsHandler;
         _startBackfillHandler = startBackfillHandler;
         _startIncrementalHandler = startIncrementalHandler;
+        _cancelSyncHandler = cancelSyncHandler;
         _timeProvider = timeProvider;
     }
 
@@ -180,6 +183,23 @@ public sealed class SettingsController : Controller
         else
         {
             TempData["SuccessMessage"] = "Uruchomiono sprawdzanie nowych faktur w KSeF.";
+        }
+
+        return RedirectToAction(nameof(Ksef));
+    }
+
+    [HttpPost("/Settings/Ksef/CancelSync")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> CancelSync(CancellationToken cancellationToken = default)
+    {
+        var result = await _cancelSyncHandler.HandleAsync(new CancelKsefSyncCommand(), cancellationToken);
+        if (result.IsFailure)
+        {
+            TempData["ErrorMessage"] = result.Error.Message;
+        }
+        else
+        {
+            TempData["WarningMessage"] = "Anulowano bieżącą synchronizację KSeF i odblokowano panel.";
         }
 
         return RedirectToAction(nameof(Ksef));

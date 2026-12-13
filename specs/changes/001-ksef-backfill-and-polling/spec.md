@@ -3,7 +3,7 @@
 | Metadata | Value |
 | :--- | :--- |
 | **Change ID** | `001-ksef-backfill-and-polling` |
-| **Status** | `IN_PROGRESS` *(Approved 2026-12-07 with 4 confirmed refinements)* |
+| **Status** | `DONE` *(Verified 2026-12-08 — see `verification.md`)* |
 | **Workflow** | `sdd-feature` |
 | **Author / Orchestrator** | Principal Architect & SDD Transformation Orchestrator |
 | **Created** | `2026-12-07` |

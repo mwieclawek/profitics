@@ -5,7 +5,7 @@
 | **Change ID** | `001-ksef-backfill-and-polling` |
 | **Spec Reference** | [`specs/changes/001-ksef-backfill-and-polling/spec.md`](spec.md) |
 | **ADR Reference** | [`specs/adr/0005-ksef-async-channel-and-incremental-cursor.md`](../../adr/0005-ksef-async-channel-and-incremental-cursor.md) |
-| **Status** | `DRAFT` *(Awaiting Human Approval Gate before Phase 3)* |
+| **Status** | `DONE` *(Verified 2026-12-08 — see `verification.md`)* |
 
 ---
 

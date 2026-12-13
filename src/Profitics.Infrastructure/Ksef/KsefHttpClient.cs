@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Profitics.Application.Common.Errors;
 using Profitics.Application.Common.Interfaces;
 using Profitics.Application.Common.Models;
@@ -23,17 +24,20 @@ public sealed class KsefHttpClient : IKsefClient
     private readonly KsefAuthTokenProvider _tokenProvider;
     private readonly ILogger<KsefHttpClient> _logger;
     private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly KsefOptions _options;
 
     public KsefHttpClient(
         HttpClient httpClient,
         KsefAuthTokenProvider tokenProvider,
         ILogger<KsefHttpClient> logger,
-        IServiceScopeFactory? scopeFactory = null)
+        IServiceScopeFactory? scopeFactory = null,
+        IOptions<KsefOptions>? options = null)
     {
         _httpClient = httpClient;
         _tokenProvider = tokenProvider;
         _logger = logger;
         _scopeFactory = scopeFactory;
+        _options = options?.Value ?? new KsefOptions();
     }
 
     public async Task<Result<IReadOnlyList<KsefInvoiceMetadataDto>>> QueryInvoiceMetadataAsync(
@@ -41,6 +45,10 @@ public sealed class KsefHttpClient : IKsefClient
         DateTime untilUtc,
         CancellationToken cancellationToken = default)
     {
+        var normalizedSinceUtc = PolishTimeHelper.EnsureUtc(sinceUtc);
+        var normalizedUntilUtc = PolishTimeHelper.EnsureUtc(untilUtc);
+        var dateType = _options.GetEffectiveQueryDateType();
+
         var tokenResult = await _tokenProvider.GetAccessTokenAsync(cancellationToken);
         if (tokenResult.IsFailure)
         {
@@ -70,9 +78,9 @@ public sealed class KsefHttpClient : IKsefClient
                     subjectType = "Subject2",
                     dateRange = new
                     {
-                        dateType = "Invoicing",
-                        from = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Utc).ToString("O"),
-                        to = DateTime.SpecifyKind(untilUtc, DateTimeKind.Utc).ToString("O")
+                        dateType,
+                        from = normalizedSinceUtc.ToString("O"),
+                        to = normalizedUntilUtc.ToString("O")
                     }
                 };
 
@@ -89,6 +97,16 @@ public sealed class KsefHttpClient : IKsefClient
                 using var metadataResponse = await _httpClient.SendAsync(metadataRequest, cancellationToken);
                 if (!metadataResponse.IsSuccessStatusCode)
                 {
+                    _logger.LogWarning(
+                        "KSeF metadata query failed via {ClientName} {Url} (DateType={DateType}, Range={SinceUtc:O}..{UntilUtc:O}, Page={PageOffset}) with HTTP {StatusCode}.",
+                        nameof(KsefHttpClient),
+                        metadataUri,
+                        dateType,
+                        normalizedSinceUtc,
+                        normalizedUntilUtc,
+                        pageOffset,
+                        (int)metadataResponse.StatusCode);
+
                     return KsefAuthProtocolHelper.CreateHttpFailure(
                         metadataResponse.StatusCode,
                         metadataResponse.ReasonPhrase,
@@ -96,7 +114,22 @@ public sealed class KsefHttpClient : IKsefClient
                 }
 
                 var metadataJson = await metadataResponse.Content.ReadAsStringAsync(cancellationToken);
-                var pageResult = ParseMetadataPage(metadataJson, untilUtc);
+                var pageResult = ParseMetadataPage(metadataJson, normalizedUntilUtc);
+
+                _logger.LogInformation(
+                    "KSeF metadata query page via {ClientName} {Url} (DateType={DateType}, Range={SinceUtc:O}..{UntilUtc:O}, Page={PageOffset}) -> HTTP {StatusCode}, items={ItemCount}, hasMore={HasMore}, isTruncated={IsTruncated}.",
+                    nameof(KsefHttpClient),
+                    metadataUri,
+                    dateType,
+                    normalizedSinceUtc,
+                    normalizedUntilUtc,
+                    pageOffset,
+                    (int)metadataResponse.StatusCode,
+                    pageResult.Items.Count,
+                    pageResult.HasMore,
+                    pageResult.IsTruncated);
+
+                await KsefSyncHeartbeatContext.BeatAsync(cancellationToken);
 
                 foreach (var item in pageResult.Items)
                 {
@@ -104,6 +137,19 @@ public sealed class KsefHttpClient : IKsefClient
                     {
                         metadataItems.Add(item);
                     }
+                }
+
+                if (pageResult.IsTruncated && !pageResult.HasMore)
+                {
+                    _logger.LogWarning(
+                        "KSeF metadata query truncated (isTruncated=true, hasMore=false) for {SinceUtc:O}..{UntilUtc:O} (DateType={DateType}, Collected={Count}).",
+                        normalizedSinceUtc,
+                        normalizedUntilUtc,
+                        dateType,
+                        metadataItems.Count);
+
+                    return DomainErrors.KsefApi.SyncFailed(
+                        "Odpowiedź KSeF została ucięta (isTruncated=true — przekroczono limit 10 000 faktur w jednym oknie). Zawęź zakres dat synchronizacji.");
                 }
 
                 hasMore = pageResult.HasMore && pageResult.Items.Count > 0;
@@ -115,9 +161,17 @@ public sealed class KsefHttpClient : IKsefClient
                 _logger.LogWarning(
                     "KSeF metadata query reached max page guard ({MaxPages}) for window {SinceUtc:O}..{UntilUtc:O}.",
                     MaxPagesPerWindow,
-                    sinceUtc,
-                    untilUtc);
+                    normalizedSinceUtc,
+                    normalizedUntilUtc);
             }
+
+            _logger.LogInformation(
+                "KSeF metadata query completed via {ClientName} (DateType={DateType}, Range={SinceUtc:O}..{UntilUtc:O}) returning {TotalCount} unique invoices.",
+                nameof(KsefHttpClient),
+                dateType,
+                normalizedSinceUtc,
+                normalizedUntilUtc,
+                metadataItems.Count);
 
             return Result.Success<IReadOnlyList<KsefInvoiceMetadataDto>>(metadataItems);
         }
@@ -171,6 +225,7 @@ public sealed class KsefHttpClient : IKsefClient
             }
 
             var rawXmlBytes = await downloadResponse.Content.ReadAsByteArrayAsync(cancellationToken);
+            await KsefSyncHeartbeatContext.BeatAsync(cancellationToken);
             return Result.Success(rawXmlBytes);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -243,14 +298,14 @@ public sealed class KsefHttpClient : IKsefClient
             : _httpClient.BaseAddress;
     }
 
-    private static (List<KsefInvoiceMetadataDto> Items, bool HasMore) ParseMetadataPage(
+    private static (List<KsefInvoiceMetadataDto> Items, bool HasMore, bool IsTruncated) ParseMetadataPage(
         string json,
         DateTime fallbackTimestampUtc)
     {
         var items = new List<KsefInvoiceMetadataDto>();
         if (string.IsNullOrWhiteSpace(json))
         {
-            return (items, false);
+            return (items, false, false);
         }
 
         using var document = JsonDocument.Parse(json);
@@ -258,17 +313,19 @@ public sealed class KsefHttpClient : IKsefClient
 
         var hasMore = KsefAuthProtocolHelper.TryFindPropertyIgnoreCase(root, "hasMore", out var hasMoreElement)
             && hasMoreElement.ValueKind == JsonValueKind.True;
+        var isTruncated = KsefAuthProtocolHelper.TryFindPropertyIgnoreCase(root, "isTruncated", out var truncatedElement)
+            && truncatedElement.ValueKind == JsonValueKind.True;
 
         if (!KsefAuthProtocolHelper.TryFindPropertyIgnoreCase(root, "invoices", out var listElement)
             && !KsefAuthProtocolHelper.TryFindPropertyIgnoreCase(root, "invoiceMetadataList", out listElement)
             && !KsefAuthProtocolHelper.TryFindPropertyIgnoreCase(root, "items", out listElement))
         {
-            return (items, false);
+            return (items, false, isTruncated);
         }
 
         if (listElement.ValueKind != JsonValueKind.Array)
         {
-            return (items, false);
+            return (items, false, isTruncated);
         }
 
         foreach (var entry in listElement.EnumerateArray())
@@ -293,12 +350,12 @@ public sealed class KsefHttpClient : IKsefClient
                 || KsefAuthProtocolHelper.TryFindPropertyIgnoreCase(entry, "acquisitionTimestamp", out tsEl))
                 && tsEl.TryGetDateTime(out var parsedTs))
             {
-                timestampUtc = DateTime.SpecifyKind(parsedTs.ToUniversalTime(), DateTimeKind.Utc);
+                timestampUtc = PolishTimeHelper.EnsureUtc(parsedTs);
             }
 
             items.Add(new KsefInvoiceMetadataDto(ksefNumber, timestampUtc));
         }
 
-        return (items, hasMore);
+        return (items, hasMore, isTruncated);
     }
 }

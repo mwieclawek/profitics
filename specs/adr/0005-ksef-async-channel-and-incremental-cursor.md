@@ -1,6 +1,6 @@
 # ADR-0005: Async Channel Queue, Single-Flight Lock & KSeF Acceptance Cursor for Sync
 
-- **Status:** `Proposed` *(Target: Change `001-ksef-backfill-and-polling`)*
+- **Status:** `Accepted` *(Implemented in Change `001-ksef-backfill-and-polling`)*
 - **Date:** `2026-12-07`
 - **Related Specs / Changes:** `specs/changes/001-ksef-backfill-and-polling/spec.md`, `specs/changes/001-ksef-backfill-and-polling/plan.md`
 

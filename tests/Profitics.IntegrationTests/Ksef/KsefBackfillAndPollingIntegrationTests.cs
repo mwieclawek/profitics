@@ -126,13 +126,20 @@ public sealed class KsefBackfillAndPollingIntegrationTests : IAsyncLifetime
             res.IsSuccess.Should().BeTrue();
         }
 
-        var stubClient = new StubKsefClient((_, _, _) => Task.FromResult((
-            Result.Success<IReadOnlyList<KsefInvoiceMetadataDto>>(
-            [
-                new KsefInvoiceMetadataDto(existingKsef, new DateTime(2026, 11, 15, 11, 40, 0, DateTimeKind.Utc)),
-                new KsefInvoiceMetadataDto(newKsef, newAcceptedTs)
-            ]),
-            new Dictionary<string, byte[]> { [newKsef] = newXml })));
+        var allItems = new[]
+        {
+            new KsefInvoiceMetadataDto(existingKsef, new DateTime(2026, 11, 15, 11, 40, 0, DateTimeKind.Utc)),
+            new KsefInvoiceMetadataDto(newKsef, newAcceptedTs)
+        };
+
+        var stubClient = new StubKsefClient((since, until, _) =>
+        {
+            var matched = allItems.Where(i => i.InvoicingTimestampUtc >= since && i.InvoicingTimestampUtc <= until).ToList();
+            var xmls = matched.Any(m => m.KsefNumber == newKsef)
+                ? new Dictionary<string, byte[]> { [newKsef] = newXml }
+                : new Dictionary<string, byte[]>();
+            return Task.FromResult((Result.Success<IReadOnlyList<KsefInvoiceMetadataDto>>(matched), xmls));
+        });
 
         await using var factory = new ProfiticsWebFactory(_fixture.ConnectionString, fakeTime);
         using var customFactory = factory.WithWebHostBuilder(b =>
@@ -276,6 +283,222 @@ public sealed class KsefBackfillAndPollingIntegrationTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    [Trait("Requirement", "REQ-KSEF-SYNC-FIX-01")]
+    public async Task IT_KSEF_FIX_01_ParallelXmlDownloadViaDynamicKsefClient_SharingRealScopedDbContext_Succeeds()
+    {
+        var nowUtc = new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
+        var fakeTime = new FakeTimeProvider(nowUtc);
+
+        var xmls = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["9990000014-20261201-FIX00001-01"] = TestDataFactory.BuildKsefFa2Xml("FV/FIX/1", "9990000014", "Dostawca A", new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 15), [new("Pomidory", "kg", 2m, 10m)], ksefNumber: "9990000014-20261201-FIX00001-01"),
+            ["9990000014-20261202-FIX00002-01"] = TestDataFactory.BuildKsefFa2Xml("FV/FIX/2", "9990000014", "Dostawca A", new DateOnly(2026, 12, 2), new DateOnly(2026, 12, 16), [new("Oliwa", "l", 1m, 40m)], ksefNumber: "9990000014-20261202-FIX00002-01"),
+            ["9990000014-20261203-FIX00003-01"] = TestDataFactory.BuildKsefFa2Xml("FV/FIX/3", "9990000014", "Dostawca A", new DateOnly(2026, 12, 3), new DateOnly(2026, 12, 17), [new("Mąka", "kg", 5m, 6m)], ksefNumber: "9990000014-20261203-FIX00003-01"),
+            ["9990000014-20261204-FIX00004-01"] = TestDataFactory.BuildKsefFa2Xml("FV/FIX/4", "9990000014", "Dostawca A", new DateOnly(2026, 12, 4), new DateOnly(2026, 12, 18), [new("Ser", "kg", 3m, 25m)], ksefNumber: "9990000014-20261204-FIX00004-01")
+        };
+
+        var httpHandler = new StubHttpMessageHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/auth/challenge", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonHttpResponse(HttpStatusCode.OK, new { challenge = "CH-IT-FIX" }));
+            }
+
+            if (path.EndsWith("/auth/ksef-token", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonHttpResponse(HttpStatusCode.Accepted, new
+                {
+                    authenticationToken = new { token = "auth-it", validUntil = nowUtc.AddMinutes(5).UtcDateTime },
+                    referenceNumber = "REF-IT"
+                }));
+            }
+
+            if (path.EndsWith("/auth/token/redeem", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonHttpResponse(HttpStatusCode.OK, new
+                {
+                    accessToken = new { token = "jwt-it", validUntil = nowUtc.AddMinutes(15).UtcDateTime },
+                    refreshToken = new { token = "ref-it", validUntil = nowUtc.AddHours(1).UtcDateTime }
+                }));
+            }
+
+            if (path.Contains("/invoices/query/metadata", StringComparison.Ordinal))
+            {
+                return Task.FromResult(JsonHttpResponse(HttpStatusCode.OK, new
+                {
+                    hasMore = false,
+                    isTruncated = false,
+                    invoices = xmls.Keys.Select((k, idx) => new
+                    {
+                        ksefNumber = k,
+                        permanentStorageDate = nowUtc.AddMinutes(-30 + idx).UtcDateTime
+                    }).ToArray()
+                }));
+            }
+
+            if (path.Contains("/invoices/ksef/", StringComparison.Ordinal))
+            {
+                var ksefNo = Uri.UnescapeDataString(path.Split("/invoices/ksef/", StringSplitOptions.None)[1]);
+                if (xmls.TryGetValue(ksefNo, out var bytes))
+                {
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(bytes)
+                    });
+                }
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        await using var factory = new ProfiticsWebFactory(_fixture.ConnectionString, fakeTime);
+        using var customFactory = factory.WithWebHostBuilder(b =>
+            b.ConfigureServices(s =>
+            {
+                s.AddHttpClient(Profitics.Infrastructure.Ksef.KsefAuthTokenProvider.HttpClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => httpHandler);
+                s.AddHttpClient<Profitics.Infrastructure.Ksef.KsefHttpClient>()
+                    .ConfigurePrimaryHttpMessageHandler(() => httpHandler);
+            }));
+
+        using var client = await CreateConfiguredAuthenticatedClientAsync(customFactory, nowUtc.UtcDateTime);
+
+        var triggerResp = await client.PostAsync("/api/ksef/sync/incremental", null);
+        triggerResp.StatusCode.Should().Be(HttpStatusCode.Accepted);
+
+        var finalStatus = await WaitUntilSyncFinishesAsync(client);
+        finalStatus.Status.Should().Be(SyncStatus.Succeeded, $"Error was: {finalStatus.ErrorMessage}");
+        finalStatus.FetchedCount.Should().Be(4);
+        finalStatus.ImportedCount.Should().Be(4);
+        finalStatus.FailedCount.Should().Be(0);
+
+        await using var db = _fixture.CreateDbContext();
+        (await db.Invoices.CountAsync()).Should().Be(4);
+    }
+
+    [Fact]
+    [Trait("Requirement", "REQ-KSEF-SYNC-FIX-04")]
+    public async Task IT_KSEF_FIX_02_CancelEndpoint_MarksStuckDbRunCancelledAndUnblocksSubsequentSync()
+    {
+        var nowUtc = new DateTimeOffset(2026, 12, 9, 1, 30, 0, TimeSpan.Zero);
+        var fakeTime = new FakeTimeProvider(nowUtc);
+        var stubClient = new StubKsefClient((_, _, _) => Task.FromResult((
+            Result.Success<IReadOnlyList<KsefInvoiceMetadataDto>>(Array.Empty<KsefInvoiceMetadataDto>()),
+            new Dictionary<string, byte[]>())));
+
+        await using var factory = new ProfiticsWebFactory(_fixture.ConnectionString, fakeTime);
+        using var customFactory = factory.WithWebHostBuilder(b =>
+            b.ConfigureServices(s =>
+            {
+                s.RemoveAll<IKsefClient>();
+                s.AddScoped<IKsefClient>(_ => stubClient);
+            }));
+
+        using var client = await CreateConfiguredAuthenticatedClientAsync(customFactory, nowUtc.UtcDateTime);
+
+        // Seed stuck Running job in SQL Server DB
+        Guid stuckRunId;
+        await using (var db = _fixture.CreateDbContext())
+        {
+            var stuck = KsefSyncLog.CreateQueued(
+                KsefSyncMode.Incremental,
+                nowUtc.UtcDateTime.AddDays(-30),
+                nowUtc.UtcDateTime,
+                1,
+                nowUtc.UtcDateTime.AddMinutes(-2));
+            stuck.MarkRunning(nowUtc.UtcDateTime.AddMinutes(-1));
+            stuck.BeginChunk(nowUtc.UtcDateTime.AddDays(-30), nowUtc.UtcDateTime, nowUtc.UtcDateTime.AddMinutes(-1));
+            stuckRunId = stuck.Id;
+            await db.KsefSyncLogs.AddAsync(stuck);
+            await db.SaveChangesAsync();
+        }
+
+        var stuckStatus = await client.GetFromJsonAsync<KsefSyncStatusDto>("/api/ksef/sync/status", JsonOptions);
+        stuckStatus.Should().NotBeNull();
+        stuckStatus!.IsRunning.Should().BeTrue();
+        stuckStatus.ActiveRunId.Should().Be(stuckRunId);
+
+        var cancelResp = await client.PostAsync("/api/ksef/sync/cancel", null);
+        cancelResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var afterCancel = await cancelResp.Content.ReadFromJsonAsync<KsefSyncStatusDto>(JsonOptions);
+        afterCancel.Should().NotBeNull();
+        afterCancel!.IsRunning.Should().BeFalse();
+
+        await using (var verifyDb = _fixture.CreateDbContext())
+        {
+            var dbLog = await verifyDb.KsefSyncLogs.SingleAsync(x => x.Id == stuckRunId);
+            dbLog.Status.Should().Be(SyncStatus.Cancelled);
+        }
+
+        // Next sync request is unblocked
+        fakeTime.Advance(TimeSpan.FromSeconds(5));
+        var nextResp = await client.PostAsync("/api/ksef/sync/incremental", null);
+        nextResp.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        KsefSyncStatusDto? final = null;
+        for (var i = 0; i < 100; i++)
+        {
+            var candidate = await client.GetFromJsonAsync<KsefSyncStatusDto>("/api/ksef/sync/status", JsonOptions);
+            if (candidate is { IsRunning: false, LastCompletedRun: not null } && candidate.LastCompletedRun.Id != stuckRunId)
+            {
+                final = candidate;
+                break;
+            }
+
+            await Task.Delay(100);
+        }
+
+        final.Should().NotBeNull();
+        final!.Status.Should().Be(SyncStatus.Succeeded);
+        final.LastCompletedRun!.Id.Should().NotBe(stuckRunId);
+    }
+
+    [Fact]
+    [Trait("Requirement", "REQ-KSEF-SYNC-FIX-05")]
+    [Trait("Requirement", "REQ-KSEF-SYNC-FIX-04")]
+    public async Task IT_KSEF_FIX_03_UploadsPageHasSingleCoordinatorPathAndSyncKsefFormUsesCoordinator()
+    {
+        var nowUtc = new DateTimeOffset(2026, 12, 9, 2, 0, 0, TimeSpan.Zero);
+        var fakeTime = new FakeTimeProvider(nowUtc);
+        var stubClient = new StubKsefClient((_, _, _) => Task.FromResult((
+            Result.Success<IReadOnlyList<KsefInvoiceMetadataDto>>(Array.Empty<KsefInvoiceMetadataDto>()),
+            new Dictionary<string, byte[]>())));
+
+        await using var factory = new ProfiticsWebFactory(_fixture.ConnectionString, fakeTime);
+        using var customFactory = factory.WithWebHostBuilder(b =>
+            b.ConfigureServices(s =>
+            {
+                s.RemoveAll<IKsefClient>();
+                s.AddScoped<IKsefClient>(_ => stubClient);
+            }));
+
+        using var client = await CreateConfiguredAuthenticatedClientAsync(customFactory, nowUtc.UtcDateTime);
+
+        var uploadsGet = await client.GetAsync("/Uploads");
+        uploadsGet.StatusCode.Should().Be(HttpStatusCode.OK);
+        var html = await uploadsGet.Content.ReadAsStringAsync();
+
+        html.Should().NotContain("Synchronizuj z KSeF");
+        html.Should().NotContain("/Uploads/SyncKsef");
+        html.Should().Contain("Sprawdź nowe teraz");
+        html.Should().Contain("Anuluj / Resetuj");
+
+        // Backward-compatibility check: even direct POST /Uploads/SyncKsef uses KsefSyncCoordinator (RequestedFromUtc != null)
+        var token = ProfiticsWebFactory.ExtractRequestVerificationToken(html);
+        using var syncForm = new FormUrlEncodedContent([new KeyValuePair<string, string>("__RequestVerificationToken", token)]);
+        var postResp = await client.PostAsync("/Uploads/SyncKsef", syncForm);
+        postResp.StatusCode.Should().Be(HttpStatusCode.Redirect);
+
+        var finalStatus = await WaitUntilSyncFinishesAsync(client);
+        finalStatus.Status.Should().Be(SyncStatus.Succeeded);
+
+        await using var db = _fixture.CreateDbContext();
+        var log = await db.KsefSyncLogs.SingleAsync();
+        log.RequestedFromUtc.Should().NotBeNull();
+        log.RequestedToUtc.Should().NotBeNull();
+    }
+
     private async Task<HttpClient> CreateConfiguredAuthenticatedClientAsync(
         Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> factory,
         DateTime utcNow)
@@ -355,6 +578,25 @@ public sealed class KsefBackfillAndPollingIntegrationTests : IAsyncLifetime
         }
 
         throw new TimeoutException("Timed out waiting for background KSeF sync run to complete.");
+    }
+
+    private static HttpResponseMessage JsonHttpResponse(HttpStatusCode statusCode, object payload) =>
+        new(statusCode)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json")
+        };
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
+        {
+            _responder = responder;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            _responder(request, cancellationToken);
     }
 
     private sealed class StubKsefClient : IKsefClient
