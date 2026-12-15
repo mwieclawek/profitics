@@ -2,7 +2,7 @@
 
 - **Change ID:** `003-azure-free-tier-readiness`
 - **Workflow:** `sdd-feature`
-- **Status:** `DRAFT`
+- **Status:** `DONE`
 - **Domain:** `Storage`, `Auth`, `KSeF`, `Analytics`, `Desktop`
 - **Author:** `Antigravity`
 - **Date:** `2026-12-09`
@@ -115,7 +115,7 @@ Profitics currently runs locally via `docker-compose.yml` (MS SQL Server 2022 + 
 
 ## 6. Open Decisions for Human Approval Gate
 
-- [ ] **Decision 1 (`Dockerfile` default `ASPNETCORE_ENVIRONMENT`):** Change `Dockerfile` default from `Development` to `Production` (while keeping `ASPNETCORE_ENVIRONMENT: "Development"` explicitly in `docker-compose.yml` for local dev) — **Recommended** for security & HSTS/error hiding on Azure?
-- [ ] **Decision 2 (Liveness vs. Readiness Health Endpoints):** Keep `GET /health` strictly DB-free (`200 Healthy`) so Container Apps probes never wake Azure SQL, and expose `GET /health/ready` (`DatabaseHealthCheck`) for manual/diagnostic SQL readiness checks?
-- [ ] **Decision 3 (Swagger in Production):** Keep cookie-authenticated `/swagger` accessible in Production, or add `Swagger:Enabled` flag (defaulting `true` locally and `false` on Azure / Production)?
-- [ ] **Decision 4 (`deploy-azure.yml` Azure Login Method):** Use federated OIDC (`azure/login@v2` with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — no expiring secrets, **Recommended**) vs legacy `AZURE_CREDENTIALS` service-principal JSON?
+- [x] **Decision 1 (`Dockerfile` default `ASPNETCORE_ENVIRONMENT`):** Approved switching `Dockerfile` default to `Production`, keeping `ASPNETCORE_ENVIRONMENT: "Development"` explicitly in `docker-compose.yml`.
+- [x] **Decision 2 (Liveness vs. Readiness Health Endpoints):** Approved DB-free `GET /health` liveness and `GET /health/ready` SQL readiness. All Azure Container Apps automatic probes (`Liveness`, `Readiness`, `Startup`) in `infra/main.bicep` MUST point exclusively to `GET /health`.
+- [x] **Decision 3 (Swagger in Production):** Approved `Swagger:Enabled` flag (`true` in `Development`, `false` in `Production`). When `false`, hide the `Swagger API` link in `_Layout.cshtml` as well as disabling Swagger middleware.
+- [x] **Decision 4 (`deploy-azure.yml` Azure Login Method):** Approved classic `AZURE_CREDENTIALS` service-principal JSON secret scoped to `rg-profitics-prod`, with exact names: Resource Group `rg-profitics-prod`, Container App `ca-profitics-web`, Region `austriaeast`, GitHub Secrets `AZURE_CREDENTIALS`, `CRON_API_KEY`, `PROFITICS_APP_URL`.

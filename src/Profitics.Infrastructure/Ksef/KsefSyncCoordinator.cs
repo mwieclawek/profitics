@@ -170,6 +170,26 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
         return Result.Success(await GetStatusAsync(cancellationToken));
     }
 
+    public async Task<Result<KsefSyncResultDto?>> RunIncrementalSyncNowAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!await _singleFlightLock.WaitAsync(0, cancellationToken))
+        {
+            return DomainErrors.KsefApi.SyncAlreadyRunning;
+        }
+
+        try
+        {
+            return await ExecuteIncrementalSyncCoreAsync(
+                requireAutoSyncEnabled: false,
+                cancellationToken);
+        }
+        finally
+        {
+            _singleFlightLock.Release();
+        }
+    }
+
     public async Task TryRunScheduledIncrementalAsync(CancellationToken cancellationToken = default)
     {
         if (!await _singleFlightLock.WaitAsync(0, cancellationToken))
@@ -180,77 +200,121 @@ public sealed class KsefSyncCoordinator : IKsefSyncCoordinator, IDisposable
 
         try
         {
-            await CleanupStaleRunsAsync(cancellationToken);
-
-            await using var scope = _scopeFactory.CreateAsyncScope();
-            var configRepo = scope.ServiceProvider.GetRequiredService<IKsefConfigurationRepository>();
-            var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
-            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-            var engine = scope.ServiceProvider.GetRequiredService<KsefSyncEngine>();
-
-            var config = await configRepo.GetAsync(cancellationToken);
-            if (config is null
-                || !config.AutoSyncEnabled
-                || (config.ConnectionStatus == KsefConnectionStatus.NotConfigured && !config.HasStoredCredentials()))
-            {
-                return;
-            }
-
-            var active = await syncLogRepo.GetActiveAsync(cancellationToken);
-            if (active is not null)
-            {
-                _logger.LogInformation("Skipping scheduled KSeF sync because run {RunId} is active in DB.", active.Id);
-                return;
-            }
-
-            var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-            var (fromUtc, toUtc) = ResolveIncrementalWindow(config, utcNow);
-            var chunks = KsefDateWindowChunker.Split(fromUtc, toUtc);
-            var log = KsefSyncLog.CreateQueued(KsefSyncMode.Incremental, fromUtc, toUtc, chunks.Count, utcNow);
-
-            await syncLogRepo.AddAsync(log, cancellationToken);
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-
-            UpdateLiveSnapshot(log, config.LastSyncedKsefTimestampUtc, isRunning: true);
-
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            RegisterActiveExecution(log.Id, linkedCts);
-
-            try
-            {
-                await engine.ExecuteRunAsync(
-                    log.Id,
-                    updatedLog => UpdateLiveSnapshot(updatedLog, config.LastSyncedKsefTimestampUtc, isRunning: updatedLog.Status is SyncStatus.Queued or SyncStatus.Running),
-                    linkedCts.Token,
-                    ct => TouchRunHeartbeatAsync(log.Id, ct));
-            }
-            catch (OperationCanceledException)
-            {
-                if (ConsumeUserCancellation(log.Id))
-                {
-                    _logger.LogInformation("Scheduled KSeF sync run {SyncLogId} cancelled by user.", log.Id);
-                    await MarkRunCancelledSafelyAsync(log.Id, "Synchronizacja została anulowana przez użytkownika.");
-                }
-                else
-                {
-                    _logger.LogWarning("Scheduled KSeF sync run {SyncLogId} was interrupted before completion.", log.Id);
-                    await MarkRunFailedSafelyAsync(log.Id, "Synchronizacja przyrostowa została przerwana przed zakończeniem.");
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unhandled exception while executing scheduled KSeF sync run {SyncLogId}.", log.Id);
-                await MarkRunFailedSafelyAsync(log.Id, ex.Message);
-            }
-            finally
-            {
-                UnregisterActiveExecution(log.Id, linkedCts);
-                ClearLiveSnapshot();
-            }
+            await ExecuteIncrementalSyncCoreAsync(
+                requireAutoSyncEnabled: true,
+                cancellationToken);
         }
         finally
         {
             _singleFlightLock.Release();
+        }
+    }
+
+    private async Task<Result<KsefSyncResultDto?>> ExecuteIncrementalSyncCoreAsync(
+        bool requireAutoSyncEnabled,
+        CancellationToken cancellationToken)
+    {
+        await CleanupStaleRunsAsync(cancellationToken);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var configRepo = scope.ServiceProvider.GetRequiredService<IKsefConfigurationRepository>();
+        var syncLogRepo = scope.ServiceProvider.GetRequiredService<IKsefSyncLogRepository>();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        var engine = scope.ServiceProvider.GetRequiredService<KsefSyncEngine>();
+
+        var active = await syncLogRepo.GetActiveAsync(cancellationToken);
+        if (active is not null)
+        {
+            _logger.LogInformation("Skipping KSeF incremental sync because run {RunId} is active in DB.", active.Id);
+            return DomainErrors.KsefApi.SyncAlreadyRunning;
+        }
+
+        var config = await configRepo.GetAsync(cancellationToken);
+        if (config is null
+            || (config.ConnectionStatus == KsefConnectionStatus.NotConfigured && !config.HasStoredCredentials()))
+        {
+            return Result.Success<KsefSyncResultDto?>(null);
+        }
+
+        if (requireAutoSyncEnabled && !config.AutoSyncEnabled)
+        {
+            return Result.Success<KsefSyncResultDto?>(null);
+        }
+
+        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+        var (fromUtc, toUtc) = ResolveIncrementalWindow(config, utcNow);
+        var chunks = KsefDateWindowChunker.Split(fromUtc, toUtc);
+        var log = KsefSyncLog.CreateQueued(KsefSyncMode.Incremental, fromUtc, toUtc, chunks.Count, utcNow);
+
+        await syncLogRepo.AddAsync(log, cancellationToken);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+
+        UpdateLiveSnapshot(log, config.LastSyncedKsefTimestampUtc, isRunning: true);
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        RegisterActiveExecution(log.Id, linkedCts);
+
+        try
+        {
+            var runResult = await engine.ExecuteRunAsync(
+                log.Id,
+                updatedLog => UpdateLiveSnapshot(updatedLog, config.LastSyncedKsefTimestampUtc, isRunning: updatedLog.Status is SyncStatus.Queued or SyncStatus.Running),
+                linkedCts.Token,
+                ct => TouchRunHeartbeatAsync(log.Id, ct));
+
+            if (runResult.IsSuccess)
+            {
+                var dto = runResult.Value;
+                return Result.Success<KsefSyncResultDto?>(new KsefSyncResultDto(
+                    dto.Id,
+                    dto.Status,
+                    dto.FetchedCount,
+                    dto.ImportedCount,
+                    dto.SkippedDuplicateCount,
+                    dto.FailedCount,
+                    dto.ErrorMessage));
+            }
+
+            var failedLog = await syncLogRepo.GetByIdAsync(log.Id, CancellationToken.None);
+            return Result.Success<KsefSyncResultDto?>(new KsefSyncResultDto(
+                log.Id,
+                failedLog?.Status ?? SyncStatus.Failed,
+                failedLog?.FetchedCount ?? 0,
+                failedLog?.ImportedCount ?? 0,
+                failedLog?.SkippedDuplicateCount ?? 0,
+                failedLog?.FailedCount ?? 0,
+                failedLog?.ErrorMessage ?? runResult.Error.Message));
+        }
+        catch (OperationCanceledException)
+        {
+            if (ConsumeUserCancellation(log.Id))
+            {
+                _logger.LogInformation("KSeF incremental sync run {SyncLogId} cancelled by user.", log.Id);
+                await MarkRunCancelledSafelyAsync(log.Id, "Synchronizacja została anulowana przez użytkownika.");
+                return Result.Success<KsefSyncResultDto?>(new KsefSyncResultDto(
+                    log.Id,
+                    SyncStatus.Cancelled,
+                    0,
+                    0,
+                    0,
+                    0,
+                    "Synchronizacja została anulowana przez użytkownika."));
+            }
+
+            _logger.LogWarning("KSeF incremental sync run {SyncLogId} was interrupted before completion.", log.Id);
+            await MarkRunFailedSafelyAsync(log.Id, "Synchronizacja przyrostowa została przerwana przed zakończeniem.");
+            return DomainErrors.KsefApi.SyncFailed("Synchronizacja przyrostowa została przerwana przed zakończeniem.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unhandled exception while executing KSeF incremental sync run {SyncLogId}.", log.Id);
+            await MarkRunFailedSafelyAsync(log.Id, ex.Message);
+            return DomainErrors.KsefApi.SyncFailed(ex.Message);
+        }
+        finally
+        {
+            UnregisterActiveExecution(log.Id, linkedCts);
+            ClearLiveSnapshot();
         }
     }
 

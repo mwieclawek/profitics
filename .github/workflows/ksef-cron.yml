@@ -1,0 +1,52 @@
+name: Daily KSeF Sync & Overdue Cron
+
+on:
+  schedule:
+    - cron: '0 7,19 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-daily-sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate required secrets
+        env:
+          APP_URL: ${{ secrets.PROFITICS_APP_URL }}
+          CRON_API_KEY: ${{ secrets.CRON_API_KEY }}
+        run: |
+          if [ -z "${APP_URL}" ]; then
+            echo "ERROR: GitHub Secret PROFITICS_APP_URL is empty."
+            exit 1
+          fi
+          if [ -z "${CRON_API_KEY}" ]; then
+            echo "ERROR: GitHub Secret CRON_API_KEY is empty."
+            exit 1
+          fi
+
+      - name: Trigger POST /api/cron/daily-sync (up to 300s timeout)
+        env:
+          APP_URL: ${{ secrets.PROFITICS_APP_URL }}
+          CRON_API_KEY: ${{ secrets.CRON_API_KEY }}
+        run: |
+          TARGET_URL="${APP_URL%/}/api/cron/daily-sync"
+          echo "Calling synchronous cron endpoint..."
+          RESPONSE_FILE=$(mktemp)
+          HTTP_CODE=$(curl \
+            --silent \
+            --show-error \
+            --max-time 300 \
+            --output "${RESPONSE_FILE}" \
+            --write-out "%{http_code}" \
+            -X POST \
+            -H "X-Cron-Secret: ${CRON_API_KEY}" \
+            -H "Content-Length: 0" \
+            "${TARGET_URL}")
+
+          echo "HTTP status: ${HTTP_CODE}"
+          cat "${RESPONSE_FILE}"
+          echo ""
+
+          if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+            exit 1
+          fi

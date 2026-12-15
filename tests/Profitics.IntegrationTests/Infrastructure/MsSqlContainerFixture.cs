@@ -68,6 +68,7 @@ public sealed class MsSqlContainerFixture : IAsyncLifetime
             DELETE FROM dbo.AppUsers;
             DELETE FROM dbo.KsefConfigurations;
             DELETE FROM dbo.CategorizationRules;
+            DELETE FROM dbo.DataProtectionKeys;
             DELETE FROM dbo.SalesProductRules WHERE CreatedAtUtc <> '2026-01-01T00:00:00.000';
             """;
 

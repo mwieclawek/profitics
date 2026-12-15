@@ -34,7 +34,8 @@ internal static class Program
 
             var desktopDefaults = new Dictionary<string, string?>
             {
-                ["Storage:Provider"] = "LocalFileSystem"
+                ["Storage:Provider"] = "LocalFileSystem",
+                ["DataProtection:Storage"] = "FileSystem"
             };
 
             if (string.IsNullOrWhiteSpace(builder.Configuration["Storage:LocalBasePath"]))

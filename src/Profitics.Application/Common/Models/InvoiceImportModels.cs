@@ -114,3 +114,16 @@ public sealed record KsefSyncStatusDto(
     DateTime? LastSyncedKsefTimestampUtc,
     string? ErrorMessage,
     KsefSyncLogDto? LastCompletedRun);
+
+public sealed record CronDailySyncResultDto(
+    DateTime ExecutedAtUtc,
+    bool KsefExecuted,
+    bool KsefSkipped,
+    string? KsefSkipReason,
+    SyncStatus? KsefStatus,
+    int KsefFetchedCount,
+    int KsefImportedCount,
+    int KsefSkippedDuplicateCount,
+    int KsefFailedCount,
+    int OverdueTransitionedCount,
+    string? KsefErrorMessage);

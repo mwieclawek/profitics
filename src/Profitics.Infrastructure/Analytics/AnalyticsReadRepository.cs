@@ -1,25 +1,58 @@
+using System.Data.Common;
 using Dapper;
+using Microsoft.Extensions.Logging;
 using Profitics.Application.Common.Interfaces;
 using Profitics.Application.Common.Models;
+using Profitics.Infrastructure.Persistence;
 
 namespace Profitics.Infrastructure.Analytics;
 
 /// <summary>
 /// Dapper read-only repository executing parameterized T-SQL analytical queries
-/// against <c>CostCategories</c>, <c>Invoices</c>, <c>InvoiceLines</c>, and <c>SalesRecords</c>.
+/// against <c>CostCategories</c>, <c>Invoices</c>, <c>InvoiceLines</c>, and <c>SalesRecords</c>,
+/// with Polly transient retry support for Azure SQL Serverless auto-resume.
 /// </summary>
 public sealed class AnalyticsReadRepository : IAnalyticsReadRepository
 {
     private readonly ISqlConnectionFactory _connectionFactory;
+    private readonly ILogger<AnalyticsReadRepository>? _logger;
 
     static AnalyticsReadRepository()
     {
         SqlDateOnlyTypeHandler.Register();
     }
 
-    public AnalyticsReadRepository(ISqlConnectionFactory connectionFactory)
+    public AnalyticsReadRepository(
+        ISqlConnectionFactory connectionFactory,
+        ILogger<AnalyticsReadRepository>? logger = null)
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
+        _logger = logger;
+    }
+
+    private async Task<T> ExecuteWithRetryAsync<T>(
+        string operationName,
+        Func<System.Data.IDbConnection, CancellationToken, Task<T>> query,
+        CancellationToken cancellationToken)
+    {
+        return await SqlTransientRetryHelper.ExecuteAsync(
+            async ct =>
+            {
+                using var connection = _connectionFactory.CreateConnection();
+                if (connection is DbConnection dbConnection)
+                {
+                    await dbConnection.OpenAsync(ct);
+                }
+                else
+                {
+                    connection.Open();
+                }
+
+                return await query(connection, ct);
+            },
+            _logger,
+            operationName,
+            cancellationToken);
     }
 
     public async Task<IReadOnlyList<CostCategorySummaryDto>> GetCostSummaryByCategoryAsync(
@@ -62,14 +95,19 @@ public sealed class AnalyticsReadRepository : IAnalyticsReadRepository
             ORDER BY DisplayOrder ASC;
             """;
 
-        using var connection = _connectionFactory.CreateConnection();
-        var command = new CommandDefinition(
-            sql,
-            new { DateFrom = dateFrom, DateTo = dateTo },
-            cancellationToken: cancellationToken);
+        return await ExecuteWithRetryAsync(
+            nameof(GetCostSummaryByCategoryAsync),
+            async (connection, ct) =>
+            {
+                var command = new CommandDefinition(
+                    sql,
+                    new { DateFrom = dateFrom, DateTo = dateTo },
+                    cancellationToken: ct);
 
-        var rows = await connection.QueryAsync<CostCategorySummaryDto>(command);
-        return rows.AsList();
+                var rows = await connection.QueryAsync<CostCategorySummaryDto>(command);
+                return (IReadOnlyList<CostCategorySummaryDto>)rows.AsList();
+            },
+            cancellationToken);
     }
 
     public async Task<FoodBeverageCostKpiDto> GetFoodAndBeverageCostKpisAsync(
@@ -120,13 +158,18 @@ public sealed class AnalyticsReadRepository : IAnalyticsReadRepository
             CROSS JOIN SalesAgg s;
             """;
 
-        using var connection = _connectionFactory.CreateConnection();
-        var command = new CommandDefinition(
-            sql,
-            new { DateFrom = dateFrom, DateTo = dateTo },
-            cancellationToken: cancellationToken);
+        var row = await ExecuteWithRetryAsync(
+            nameof(GetFoodAndBeverageCostKpisAsync),
+            (connection, ct) =>
+            {
+                var command = new CommandDefinition(
+                    sql,
+                    new { DateFrom = dateFrom, DateTo = dateTo },
+                    cancellationToken: ct);
 
-        var row = await connection.QuerySingleAsync<FoodBeverageCostKpiRow>(command);
+                return connection.QuerySingleAsync<FoodBeverageCostKpiRow>(command);
+            },
+            cancellationToken);
 
         return new FoodBeverageCostKpiDto(
             dateFrom,
@@ -201,14 +244,19 @@ public sealed class AnalyticsReadRepository : IAnalyticsReadRepository
             ORDER BY [Year] ASC, [Month] ASC;
             """;
 
-        using var connection = _connectionFactory.CreateConnection();
-        var command = new CommandDefinition(
-            sql,
-            new { DateFrom = dateFrom, DateTo = dateTo },
-            cancellationToken: cancellationToken);
+        return await ExecuteWithRetryAsync(
+            nameof(GetMonthlyCostTrendAsync),
+            async (connection, ct) =>
+            {
+                var command = new CommandDefinition(
+                    sql,
+                    new { DateFrom = dateFrom, DateTo = dateTo },
+                    cancellationToken: ct);
 
-        var rows = await connection.QueryAsync<MonthlyCostTrendPointDto>(command);
-        return rows.AsList();
+                var rows = await connection.QueryAsync<MonthlyCostTrendPointDto>(command);
+                return (IReadOnlyList<MonthlyCostTrendPointDto>)rows.AsList();
+            },
+            cancellationToken);
     }
 
     public async Task<IReadOnlyList<PriceDriftAlertDto>> GetPriceDriftAlertsAsync(
@@ -270,14 +318,19 @@ public sealed class AnalyticsReadRepository : IAnalyticsReadRepository
             ORDER BY PriceChangePercent DESC, IssueDate DESC;
             """;
 
-        using var connection = _connectionFactory.CreateConnection();
-        var command = new CommandDefinition(
-            sql,
-            new { DateFrom = dateFrom, DateTo = dateTo, ThresholdPercent = thresholdPercent },
-            cancellationToken: cancellationToken);
+        return await ExecuteWithRetryAsync(
+            nameof(GetPriceDriftAlertsAsync),
+            async (connection, ct) =>
+            {
+                var command = new CommandDefinition(
+                    sql,
+                    new { DateFrom = dateFrom, DateTo = dateTo, ThresholdPercent = thresholdPercent },
+                    cancellationToken: ct);
 
-        var rows = await connection.QueryAsync<PriceDriftAlertDto>(command);
-        return rows.AsList();
+                var rows = await connection.QueryAsync<PriceDriftAlertDto>(command);
+                return (IReadOnlyList<PriceDriftAlertDto>)rows.AsList();
+            },
+            cancellationToken);
     }
 
     private sealed class FoodBeverageCostKpiRow

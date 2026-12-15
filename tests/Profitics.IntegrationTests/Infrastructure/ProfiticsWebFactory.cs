@@ -129,6 +129,7 @@ public sealed partial class ProfiticsWebFactory : WebApplicationFactory<Program>
                 ["ConnectionStrings:DefaultConnection"] = _connectionString,
                 ["ConnectionStrings:BlobStorage"] = "UseDevelopmentStorage=true",
                 ["Storage:Provider"] = "Azurite",
+                ["DataProtection:Storage"] = "FileSystem",
                 ["DataProtection:KeyRingPath"] = _keyRingPath,
                 ["AUTH_DEFAULT_ADMIN_PASSWORD"] = DefaultAdminPassword,
                 ["Hangfire:Enabled"] = "false",

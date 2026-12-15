@@ -37,6 +37,9 @@ public sealed record StartKsefIncrementalSyncCommand
 public sealed record CancelKsefSyncCommand
     : ICommand<KsefSyncStatusDto>;
 
+public sealed record RunDailyCronSyncCommand
+    : ICommand<CronDailySyncResultDto>;
+
 public sealed record GetKsefSyncStatusQuery
     : IQuery<KsefSyncStatusDto>;
 

@@ -1,7 +1,11 @@
 @using System.Security.Claims
+@inject Microsoft.Extensions.Configuration.IConfiguration Configuration
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment HostEnvironment
 @{
     var currentController = ViewContext.RouteData.Values["controller"]?.ToString() ?? string.Empty;
     var currentAction = ViewContext.RouteData.Values["action"]?.ToString() ?? string.Empty;
+    var hangfireEnabled = Configuration.GetValue("Hangfire:Enabled", true);
+    var swaggerEnabled = Configuration.GetValue<bool?>("Swagger:Enabled") ?? HostEnvironment.IsDevelopment();
     var pageTitle = ViewData["Title"]?.ToString();
     var fullTitle = string.IsNullOrWhiteSpace(pageTitle)
         ? "Profitics — Kontrola Kosztów HoReCa"
@@ -72,12 +76,18 @@
                         </li>
                     </ul>
                     <div class="d-flex flex-wrap align-items-center gap-2">
-                        <a href="/swagger" target="_blank" rel="noopener noreferrer" class="btn btn-outline-light btn-sm">
-                            <i class="bi bi-braces me-1"></i>Swagger API
-                        </a>
-                        <a href="/hangfire" target="_blank" rel="noopener noreferrer" class="btn btn-outline-info btn-sm">
-                            <i class="bi bi-clock-history me-1"></i>Hangfire
-                        </a>
+                        @if (swaggerEnabled)
+                        {
+                            <a href="/swagger" target="_blank" rel="noopener noreferrer" class="btn btn-outline-light btn-sm">
+                                <i class="bi bi-braces me-1"></i>Swagger API
+                            </a>
+                        }
+                        @if (hangfireEnabled)
+                        {
+                            <a href="/hangfire" target="_blank" rel="noopener noreferrer" class="btn btn-outline-info btn-sm">
+                                <i class="bi bi-clock-history me-1"></i>Hangfire
+                            </a>
+                        }
                         @if (User.Identity?.IsAuthenticated == true)
                         {
                             <div class="dropdown">

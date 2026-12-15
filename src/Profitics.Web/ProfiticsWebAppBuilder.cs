@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -35,8 +37,8 @@ public static class ProfiticsWebAppBuilder
         var builder = WebApplication.CreateBuilder(args);
         configureBuilder?.Invoke(builder);
 
-        ConfigureDataProtection(builder);
         ConfigureDatabaseAndModules(builder);
+        ConfigureDataProtection(builder);
         ConfigureAuthenticationAndAuthorization(builder);
         ConfigureWebAndSwagger(builder);
         ConfigureHangfire(builder);
@@ -53,23 +55,35 @@ public static class ProfiticsWebAppBuilder
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        await using var scope = app.Services.CreateAsyncScope();
-        var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var configuration = app.Services.GetRequiredService<IConfiguration>();
+        var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Profitics.Startup");
 
-        if (configuration.GetValue("Database:AutoMigrateOnStartup", true))
-        {
-            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            await dbContext.Database.MigrateAsync(cancellationToken);
-        }
+        await SqlTransientRetryHelper.ExecuteAsync(
+            async ct =>
+            {
+                await using var scope = app.Services.CreateAsyncScope();
 
-        var baselineSeeder = scope.ServiceProvider.GetRequiredService<SystemBaselineSeeder>();
-        await baselineSeeder.SeedAsync(cancellationToken);
+                if (configuration.GetValue("Database:AutoMigrateOnStartup", true))
+                {
+                    var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    await dbContext.Database.MigrateAsync(ct);
+                }
 
-        if (configuration.GetValue("DemoMode:Enabled", false))
-        {
-            var demoSeeder = scope.ServiceProvider.GetRequiredService<DemoDataSeeder>();
-            await demoSeeder.SeedAsync(cancellationToken);
-        }
+                if (configuration.GetValue("Database:SeedOnStartup", true))
+                {
+                    var baselineSeeder = scope.ServiceProvider.GetRequiredService<SystemBaselineSeeder>();
+                    await baselineSeeder.SeedAsync(ct);
+
+                    if (configuration.GetValue("DemoMode:Enabled", false))
+                    {
+                        var demoSeeder = scope.ServiceProvider.GetRequiredService<DemoDataSeeder>();
+                        await demoSeeder.SeedAsync(ct);
+                    }
+                }
+            },
+            logger,
+            "InitializeDatabase",
+            cancellationToken);
 
         ConfigureHangfireRuntime(app, configuration);
     }
@@ -101,21 +115,32 @@ public static class ProfiticsWebAppBuilder
 
     private static void ConfigureDataProtection(WebApplicationBuilder builder)
     {
-        var keyRingPath = builder.Configuration["DataProtection:KeyRingPath"];
-        if (string.IsNullOrWhiteSpace(keyRingPath))
+        var storageMode = builder.Configuration["DataProtection:Storage"];
+        if (string.Equals(storageMode, "FileSystem", StringComparison.OrdinalIgnoreCase))
         {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            keyRingPath = string.IsNullOrWhiteSpace(localAppData)
-                ? Path.Combine(AppContext.BaseDirectory, "keys")
-                : Path.Combine(localAppData, "Profitics", "keys");
-        }
+            var keyRingPath = builder.Configuration["DataProtection:KeyRingPath"];
+            if (string.IsNullOrWhiteSpace(keyRingPath))
+            {
+                var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                keyRingPath = string.IsNullOrWhiteSpace(localAppData)
+                    ? Path.Combine(AppContext.BaseDirectory, "keys")
+                    : Path.Combine(localAppData, "Profitics", "keys");
+            }
 
-        Directory.CreateDirectory(keyRingPath);
+            Directory.CreateDirectory(keyRingPath);
+
+            builder.Services
+                .AddDataProtection()
+                .SetApplicationName("Profitics")
+                .PersistKeysToFileSystem(new DirectoryInfo(keyRingPath));
+
+            return;
+        }
 
         builder.Services
             .AddDataProtection()
             .SetApplicationName("Profitics")
-            .PersistKeysToFileSystem(new DirectoryInfo(keyRingPath));
+            .PersistKeysToDbContext<AppDbContext>();
     }
 
     private static void ConfigureDatabaseAndModules(WebApplicationBuilder builder)
@@ -125,7 +150,14 @@ public static class ProfiticsWebAppBuilder
             var configuration = sp.GetRequiredService<IConfiguration>();
             var connectionString = configuration.GetConnectionString("DefaultConnection") ?? FallbackConnectionString;
             options.UseSqlServer(connectionString, sql =>
-                sql.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName));
+            {
+                sql.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
+                sql.EnableRetryOnFailure(
+                    maxRetryCount: 6,
+                    maxRetryDelay: TimeSpan.FromSeconds(15),
+                    errorNumbersToAdd: null);
+                sql.CommandTimeout(60);
+            });
         });
 
         builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
@@ -221,25 +253,38 @@ public static class ProfiticsWebAppBuilder
 
         builder.Services.AddProblemDetails();
         builder.Services.AddEndpointsApiExplorer();
-        builder.Services.AddSwaggerGen(options =>
-        {
-            options.SwaggerDoc("v1", new OpenApiInfo
-            {
-                Title = "Profitics API v1",
-                Version = "v1",
-                Description = "HoReCa cost control, KSeF XML ingestion, payment tracking, and GoPOS sales analytics API."
-            });
 
-            var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
-            var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
-            if (File.Exists(xmlPath))
+        if (IsSwaggerEnabled(builder.Configuration, builder.Environment))
+        {
+            builder.Services.AddSwaggerGen(options =>
             {
-                options.IncludeXmlComments(xmlPath);
-            }
+                options.SwaggerDoc("v1", new OpenApiInfo
+                {
+                    Title = "Profitics API v1",
+                    Version = "v1",
+                    Description = "HoReCa cost control, KSeF XML ingestion, payment tracking, and GoPOS sales analytics API."
+                });
+
+                var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
+                var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
+                if (File.Exists(xmlPath))
+                {
+                    options.IncludeXmlComments(xmlPath);
+                }
+            });
+        }
+
+        builder.Services.Configure<ForwardedHeadersOptions>(options =>
+        {
+            options.ForwardedHeaders = ForwardedHeaders.XForwardedFor
+                | ForwardedHeaders.XForwardedProto
+                | ForwardedHeaders.XForwardedHost;
+            options.KnownNetworks.Clear();
+            options.KnownProxies.Clear();
         });
 
         builder.Services.AddHealthChecks()
-            .AddCheck<DatabaseHealthCheck>("sqlserver");
+            .AddCheck<DatabaseHealthCheck>("sqlserver", tags: ["ready"]);
     }
 
     private static void ConfigureHangfire(WebApplicationBuilder builder)
@@ -275,6 +320,11 @@ public static class ProfiticsWebAppBuilder
 
     private static void ConfigurePipeline(WebApplication app)
     {
+        if (IsForwardedHeadersEnabled(app.Configuration, app.Environment))
+        {
+            app.UseForwardedHeaders();
+        }
+
         if (!app.Environment.IsDevelopment())
         {
             app.UseExceptionHandler("/Dashboard/Error");
@@ -287,32 +337,52 @@ public static class ProfiticsWebAppBuilder
         app.UseAuthorization();
         app.UseMiddleware<MustChangePasswordMiddleware>();
 
-        // Protect Swagger UI and OpenAPI JSON under the same authenticated cookie policy.
-        app.Use(async (context, next) =>
+        if (IsSwaggerEnabled(app.Configuration, app.Environment))
         {
-            if (context.Request.Path.StartsWithSegments("/swagger", StringComparison.OrdinalIgnoreCase) &&
-                context.User.Identity?.IsAuthenticated != true)
+            // Protect Swagger UI and OpenAPI JSON under the same authenticated cookie policy.
+            app.Use(async (context, next) =>
             {
-                await context.ChallengeAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                return;
-            }
+                if (context.Request.Path.StartsWithSegments("/swagger", StringComparison.OrdinalIgnoreCase) &&
+                    context.User.Identity?.IsAuthenticated != true)
+                {
+                    await context.ChallengeAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    return;
+                }
 
-            await next();
-        });
+                await next();
+            });
 
-        app.UseSwagger();
-        app.UseSwaggerUI(options =>
+            app.UseSwagger();
+            app.UseSwaggerUI(options =>
+            {
+                options.SwaggerEndpoint("/swagger/v1/swagger.json", "Profitics API v1");
+                options.RoutePrefix = "swagger";
+            });
+        }
+
+        // DB-free liveness probe for Container Apps (never wakes sleeping Azure SQL).
+        app.MapHealthChecks("/health", new HealthCheckOptions
         {
-            options.SwaggerEndpoint("/swagger/v1/swagger.json", "Profitics API v1");
-            options.RoutePrefix = "swagger";
-        });
+            Predicate = _ => false
+        }).AllowAnonymous();
 
-        app.MapHealthChecks("/health").AllowAnonymous();
+        // Diagnostic readiness probe executing SQL Server connectivity check.
+        app.MapHealthChecks("/health/ready", new HealthCheckOptions
+        {
+            Predicate = check => check.Tags.Contains("ready")
+        }).AllowAnonymous();
+
         app.MapControllers();
         app.MapControllerRoute(
             name: "default",
             pattern: "{controller=Dashboard}/{action=Index}/{id?}");
     }
+
+    internal static bool IsSwaggerEnabled(IConfiguration configuration, IHostEnvironment environment) =>
+        configuration.GetValue<bool?>("Swagger:Enabled") ?? environment.IsDevelopment();
+
+    private static bool IsForwardedHeadersEnabled(IConfiguration configuration, IHostEnvironment environment) =>
+        configuration.GetValue<bool?>("ForwardedHeaders:Enabled") ?? !environment.IsDevelopment();
 }
 
 file sealed class DatabaseHealthCheck : IHealthCheck

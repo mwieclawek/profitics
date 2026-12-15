@@ -1,9 +1,10 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Profitics.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace Profitics.Infrastructure.Persistence;
 
-public sealed class AppDbContext : DbContext
+public sealed class AppDbContext : DbContext, IDataProtectionKeyContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
     {
@@ -19,6 +20,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<KsefSyncLog> KsefSyncLogs => Set<KsefSyncLog>();
     public DbSet<AppUser> AppUsers => Set<AppUser>();
     public DbSet<KsefConfiguration> KsefConfigurations => Set<KsefConfiguration>();
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

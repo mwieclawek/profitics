@@ -55,6 +55,7 @@ public static class KsefStorageModuleExtensions
         }
         else
         {
+            // Supports both Azurite local emulator and Azure Storage Account ("AzureBlob" | "Azurite").
             var blobConnectionString = configuration.GetConnectionString("BlobStorage");
             if (string.IsNullOrWhiteSpace(blobConnectionString))
             {
@@ -116,6 +117,7 @@ public static class KsefStorageModuleExtensions
         services.AddScoped<ICommandHandler<StartKsefBackfillCommand, KsefSyncStatusDto>, StartKsefBackfillCommandHandler>();
         services.AddScoped<ICommandHandler<StartKsefIncrementalSyncCommand, KsefSyncStatusDto>, StartKsefIncrementalSyncCommandHandler>();
         services.AddScoped<ICommandHandler<CancelKsefSyncCommand, KsefSyncStatusDto>, CancelKsefSyncCommandHandler>();
+        services.AddScoped<ICommandHandler<RunDailyCronSyncCommand, CronDailySyncResultDto>, RunDailyCronSyncCommandHandler>();
         services.AddScoped<IQueryHandler<GetKsefSyncStatusQuery, KsefSyncStatusDto>, GetKsefSyncStatusQueryHandler>();
         services.AddScoped<IQueryHandler<GetKsefSyncLogsQuery, IReadOnlyList<KsefSyncLogDto>>, GetKsefSyncLogsQueryHandler>();
 
